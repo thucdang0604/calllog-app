@@ -44,12 +44,12 @@ app.use(createKeyedRateLimiter(
 ));
 // shortcut: per-instance limits reset on cold starts; add edge protection if abuse exceeds this cap.
 app.use(createInstanceRateLimiter(1200));
-telegramApp.use(createInstanceRateLimiter(60));
+const telegramWebhookRateLimiter = createInstanceRateLimiter(60);
 const anonymousWriteRateLimiter = createInstanceRateLimiter(30, 10 * 60_000);
 const adminOverviewRateLimiter = createKeyedRateLimiter(
   12,
   60_000,
-  (req) => String(req.get('Authorization') || ''),
+  (req) => String(req.adminUser?.uid || ''),
 );
 const ADMIN_PAGE_SIZE = 100;
 
@@ -126,7 +126,7 @@ function serializeDoc(snapshot) {
   };
 }
 
-async function requireAdmin(req, res) {
+async function requireAdminUser(req, res) {
   const authorization = String(req.get('Authorization') || '');
   const match = authorization.match(/^Bearer\s+(.+)$/i);
   if (!match) {
@@ -137,27 +137,37 @@ async function requireAdmin(req, res) {
   try {
     const decoded = await admin.auth().verifyIdToken(match[1], true);
     const email = String(decoded.email || '').toLowerCase();
-    if (!decoded.email_verified || email !== ADMIN_EMAIL || decoded.firebase?.sign_in_provider !== 'google.com') {
+    const uid = String(decoded.uid || '').trim();
+    if (!uid || !decoded.email_verified || email !== ADMIN_EMAIL || decoded.firebase?.sign_in_provider !== 'google.com') {
       sendError(res, 403, 'Tài khoản này không có quyền quản trị.');
       return null;
     }
-    return email;
+    const adminUser = { uid, email };
+    req.adminUser = adminUser;
+    return adminUser;
   } catch (_) {
     sendError(res, 401, 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn.');
     return null;
   }
 }
 
-app.post('/api/orders', anonymousWriteRateLimiter, createKeyedRateLimiter(
-  6,
-  60_000,
-  (req) => normalizeDeviceId(req.body?.deviceId),
-), async (req, res) => {
+function validateCreateOrderRequest(req, res, next) {
   const deviceId = normalizeDeviceId(req.body?.deviceId);
   const planId = String(req.body?.plan || '').trim().toUpperCase();
   const plan = planDetails(planId);
   if (!isValidDeviceId(deviceId)) return sendError(res, 400, 'Mã thiết bị không hợp lệ.');
   if (!plan) return sendError(res, 400, 'Gói bản quyền không hợp lệ.');
+  req.validatedOrder = { deviceId, planId, plan };
+  return next();
+}
+
+app.post('/api/orders',
+  validateCreateOrderRequest,
+  createKeyedRateLimiter(6, 60_000, trustedClientIp),
+  createKeyedRateLimiter(6, 60_000, (req) => req.validatedOrder.deviceId),
+  anonymousWriteRateLimiter,
+  async (req, res) => {
+  const { deviceId, planId, plan } = req.validatedOrder;
   if (!BANK_ACCOUNT_NUMBER.value().trim()) return sendError(res, 503, 'Chưa cấu hình tài khoản nhận tiền.');
 
   try {
@@ -239,46 +249,47 @@ app.post('/api/orders/status', createKeyedRateLimiter(
   }
 });
 
-app.post('/api/license/sync', createKeyedRateLimiter(
-  8,
-  60_000,
-  (req) => normalizeDeviceId(req.body?.deviceId),
-), async (req, res) => {
-  const deviceId = normalizeDeviceId(req.body?.deviceId);
-  const reportedTrialUsed = Number(req.body?.trialUsed);
-  if (!isValidDeviceId(deviceId)) return sendError(res, 400, 'Mã thiết bị không hợp lệ.');
-  try {
-    const reference = db.collection('licenses').doc(deviceId);
-    const [snapshot, trialUsed] = await Promise.all([
-      reference.get(),
-      syncTrialUsage({ db, deviceId, reportedUsed: reportedTrialUsed }),
-    ]);
-    let license = snapshot.exists ? snapshot.data() : null;
-    if (license?.status === 'active' && license.expiresAt != null && license.expiresAt <= Date.now()) {
-      await reference.update({ status: 'expired', updatedAt: FieldValue.serverTimestamp() });
-      license = { ...license, status: 'expired' };
+app.post(
+  '/api/license/sync',
+  createKeyedRateLimiter(20, 60_000, trustedClientIp),
+  createKeyedRateLimiter(
+    8,
+    60_000,
+    (req) => `${trustedClientIp(req)}:${normalizeDeviceId(req.body?.deviceId)}`,
+  ),
+  async (req, res) => {
+    const deviceId = normalizeDeviceId(req.body?.deviceId);
+    const reportedTrialUsed = Number(req.body?.trialUsed);
+    if (!isValidDeviceId(deviceId)) return sendError(res, 400, 'Mã thiết bị không hợp lệ.');
+    try {
+      const reference = db.collection('licenses').doc(deviceId);
+      const [snapshot, trialUsed] = await Promise.all([
+        reference.get(),
+        syncTrialUsage({ db, deviceId, reportedUsed: reportedTrialUsed }),
+      ]);
+      let license = snapshot.exists ? snapshot.data() : null;
+      if (license?.status === 'active' && license.expiresAt != null && license.expiresAt <= Date.now()) {
+        await reference.update({ status: 'expired', updatedAt: FieldValue.serverTimestamp() });
+        license = { ...license, status: 'expired' };
+      }
+      return res.json({
+        success: true,
+        licenseToken: signEntitlement(license, deviceId, trialUsed),
+        trialUsed,
+        license: license ? {
+          status: license.status,
+          plan: license.plan,
+          expiresAt: license.expiresAt ?? null,
+        } : { status: 'none', plan: 'TRIAL', expiresAt: null },
+      });
+    } catch (error) {
+      console.error('Could not sync license', error);
+      return sendError(res, 500, 'Chưa đồng bộ được bản quyền.');
     }
-    return res.json({
-      success: true,
-      licenseToken: signEntitlement(license, deviceId, trialUsed),
-      trialUsed,
-      license: license ? {
-        status: license.status,
-        plan: license.plan,
-        expiresAt: license.expiresAt ?? null,
-      } : { status: 'none', plan: 'TRIAL', expiresAt: null },
-    });
-  } catch (error) {
-    console.error('Could not sync license', error);
-    return sendError(res, 500, 'Chưa đồng bộ được bản quyền.');
-  }
-});
+  },
+);
 
-app.post('/api/trial/consume', anonymousWriteRateLimiter, createKeyedRateLimiter(
-  12,
-  60_000,
-  (req) => normalizeDeviceId(req.body?.deviceId),
-), async (req, res) => {
+function validateTrialConsumeRequest(req, res, next) {
   const deviceId = normalizeDeviceId(req.body?.deviceId);
   const requestId = String(req.body?.requestId || '').trim().toLowerCase();
   const reportedTrialUsed = Number(req.body?.trialUsed);
@@ -289,25 +300,38 @@ app.post('/api/trial/consume', anonymousWriteRateLimiter, createKeyedRateLimiter
   if (!Number.isInteger(reportedTrialUsed) || reportedTrialUsed < 0 || reportedTrialUsed > 10) {
     return sendError(res, 400, 'Số lượt SMS ảo đã dùng không hợp lệ.');
   }
+  req.validatedTrialConsume = { deviceId, requestId, reportedTrialUsed };
+  return next();
+}
 
-  try {
-    const result = await consumeTrialUsage({
-      db, deviceId, requestId, maxTrialCount: 10, reportedUsed: reportedTrialUsed,
-    });
-    if (result.status === 'conflict') return sendError(res, 409, 'Mã yêu cầu đã được dùng trên thiết bị khác.');
-    if (result.status === 'exhausted') return sendError(res, 403, 'Đã hết 10 lượt trải nghiệm SMS ảo.');
-    return res.json({
-      success: true,
-      licenseToken: signEntitlement(result.license, deviceId, result.trialUsed),
-      trialUsed: result.trialUsed,
-      remainingTrial: Math.max(0, 10 - result.trialUsed),
-      licensed: result.status === 'licensed',
-    });
-  } catch (error) {
-    console.error('Could not consume trial usage', error);
-    return sendError(res, 500, 'Chưa ghi nhận được lượt trải nghiệm. Hãy thử lại.');
-  }
-});
+app.post(
+  '/api/trial/consume',
+  validateTrialConsumeRequest,
+  createKeyedRateLimiter(12, 60_000, trustedClientIp),
+  createKeyedRateLimiter(12, 60_000, (req) => req.validatedTrialConsume.deviceId),
+  anonymousWriteRateLimiter,
+  async (req, res) => {
+    const { deviceId, requestId, reportedTrialUsed } = req.validatedTrialConsume;
+
+    try {
+      const result = await consumeTrialUsage({
+        db, deviceId, requestId, maxTrialCount: 10, reportedUsed: reportedTrialUsed,
+      });
+      if (result.status === 'conflict') return sendError(res, 409, 'Mã yêu cầu đã được dùng trên thiết bị khác.');
+      if (result.status === 'exhausted') return sendError(res, 403, 'Đã hết 10 lượt trải nghiệm SMS ảo.');
+      return res.json({
+        success: true,
+        licenseToken: signEntitlement(result.license, deviceId, result.trialUsed),
+        trialUsed: result.trialUsed,
+        remainingTrial: Math.max(0, 10 - result.trialUsed),
+        licensed: result.status === 'licensed',
+      });
+    } catch (error) {
+      console.error('Could not consume trial usage', error);
+      return sendError(res, 500, 'Chưa ghi nhận được lượt trải nghiệm. Hãy thử lại.');
+    }
+  },
+);
 
 async function callTelegram(method, payload) {
   const token = TELEGRAM_BOT_TOKEN.value().trim();
@@ -536,21 +560,29 @@ async function handleTelegramUpdate(update) {
   );
 }
 
-telegramApp.post('/api/webhook/telegram', async (req, res) => {
-  if (!telegramWebhookSecretIsValid(req)) return sendError(res, 401, 'Webhook Telegram không hợp lệ.');
-  try {
-    await handleTelegramUpdate(req.body || {});
-    return res.status(200).json({ success: true });
-  } catch (error) {
-    console.error('Could not process Telegram update', error);
-    return sendError(res, 500, 'Không xử lý được yêu cầu Telegram.');
-  }
-});
+telegramApp.post(
+  '/api/webhook/telegram',
+  (req, res, next) => {
+    if (!telegramWebhookSecretIsValid(req)) return sendError(res, 401, 'Webhook Telegram không hợp lệ.');
+    return next();
+  },
+  telegramWebhookRateLimiter,
+  async (req, res) => {
+    try {
+      await handleTelegramUpdate(req.body || {});
+      return res.status(200).json({ success: true });
+    } catch (error) {
+      console.error('Could not process Telegram update', error);
+      return sendError(res, 500, 'Không xử lý được yêu cầu Telegram.');
+    }
+  },
+);
 
 app.get('/api/admin/overview', async (req, res) => {
-  const adminEmail = await requireAdmin(req, res);
-  if (!adminEmail) return;
+  const adminUser = await requireAdminUser(req, res);
+  if (!adminUser) return;
   if (!adminRequestAllowed(req, res)) return;
+  const adminEmail = adminUser.email;
 
   try {
     const [licenses, orders, transactions, active, activeExpired, expired, revoked, pending, unmatched,
@@ -606,8 +638,8 @@ app.get('/api/admin/overview', async (req, res) => {
 });
 
 app.get('/api/admin/page/:collection', async (req, res) => {
-  const adminEmail = await requireAdmin(req, res);
-  if (!adminEmail) return;
+  const adminUser = await requireAdminUser(req, res);
+  if (!adminUser) return;
   if (!adminRequestAllowed(req, res)) return;
 
   const collections = {
@@ -628,8 +660,8 @@ app.get('/api/admin/page/:collection', async (req, res) => {
 });
 
 app.get('/api/admin/license/:deviceId', async (req, res) => {
-  const adminEmail = await requireAdmin(req, res);
-  if (!adminEmail) return;
+  const adminUser = await requireAdminUser(req, res);
+  if (!adminUser) return;
   if (!adminRequestAllowed(req, res)) return;
   const deviceId = normalizeDeviceId(req.params.deviceId);
   if (!isValidDeviceId(deviceId)) return sendError(res, 400, 'Mã thiết bị không hợp lệ.');
@@ -643,8 +675,10 @@ app.get('/api/admin/license/:deviceId', async (req, res) => {
 });
 
 app.post('/api/admin/approve-order', async (req, res) => {
-  const adminEmail = await requireAdmin(req, res);
-  if (!adminEmail) return;
+  const adminUser = await requireAdminUser(req, res);
+  if (!adminUser) return;
+  if (!adminRequestAllowed(req, res)) return;
+  const adminEmail = adminUser.email;
 
   const paymentCode = String(req.body?.paymentCode || '').trim().toUpperCase();
   try {
@@ -672,8 +706,10 @@ app.post('/api/admin/approve-order', async (req, res) => {
 });
 
 app.post('/api/admin/license-action', async (req, res) => {
-  const adminEmail = await requireAdmin(req, res);
-  if (!adminEmail) return;
+  const adminUser = await requireAdminUser(req, res);
+  if (!adminUser) return;
+  if (!adminRequestAllowed(req, res)) return;
+  const adminEmail = adminUser.email;
 
   const deviceId = normalizeDeviceId(req.body?.deviceId);
   const action = String(req.body?.action || '').trim().toLowerCase();

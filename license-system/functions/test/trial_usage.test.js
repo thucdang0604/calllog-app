@@ -62,3 +62,67 @@ test('trial consumption is capped, idempotent, and ignores paid licenses', async
     await batch.commit();
   }
 });
+
+test('consumeTrialUsage ignores reportedUsed jumps > +1 and clamps to maxTrialCount', async () => {
+  assert.ok(process.env.FIRESTORE_EMULATOR_HOST, 'Run this test with the Firestore emulator.');
+  const suffix = crypto.randomBytes(4).toString('hex').toUpperCase();
+  const deviceId = `SMS-${suffix.slice(0, 4)}-${suffix.slice(4)}`;
+  const usageRef = db.collection('trialUsage').doc(deviceId);
+
+  try {
+    // Attacker sends reportedUsed: 10 for a brand-new device; must only increment by +1 -> 1
+    const first = await consumeTrialUsage({
+      db,
+      deviceId,
+      requestId: crypto.randomUUID(),
+      maxTrialCount: 10,
+      reportedUsed: 10,
+    });
+    assert.equal(first.status, 'consumed');
+    assert.equal(first.trialUsed, 1);
+    assert.equal((await usageRef.get()).get('used'), 1);
+
+    // Another call with reportedUsed: 9 still only increments stored count by +1 -> 2
+    const second = await consumeTrialUsage({
+      db,
+      deviceId,
+      requestId: crypto.randomUUID(),
+      maxTrialCount: 10,
+      reportedUsed: 9,
+    });
+    assert.equal(second.status, 'consumed');
+    assert.equal(second.trialUsed, 2);
+    assert.equal((await usageRef.get()).get('used'), 2);
+
+    // At 9/10, a valid consumption reaches 10/10 and subsequent call is exhausted
+    await usageRef.set({ deviceId, used: 9 });
+    const tenth = await consumeTrialUsage({
+      db,
+      deviceId,
+      requestId: crypto.randomUUID(),
+      maxTrialCount: 10,
+      reportedUsed: 10,
+    });
+    assert.equal(tenth.status, 'consumed');
+    assert.equal(tenth.trialUsed, 10);
+
+    const eleventh = await consumeTrialUsage({
+      db,
+      deviceId,
+      requestId: crypto.randomUUID(),
+      maxTrialCount: 10,
+      reportedUsed: 0,
+    });
+    assert.equal(eleventh.status, 'exhausted');
+    assert.equal(eleventh.trialUsed, 10);
+  } finally {
+    const [usage, consumptions] = await Promise.all([
+      usageRef.get(),
+      db.collection('trialConsumptions').where('deviceId', '==', deviceId).get(),
+    ]);
+    const batch = db.batch();
+    if (usage.exists) batch.delete(usage.ref);
+    consumptions.docs.forEach((document) => batch.delete(document.ref));
+    await batch.commit();
+  }
+});
