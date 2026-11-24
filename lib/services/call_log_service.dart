@@ -26,11 +26,13 @@ class CallLogService {
     return systemLogs;
   }
 
+  static final RegExp _nonPhoneCharRegExp = RegExp(r'[^\d+]');
+
   /// Format số điện thoại
   String _formatPhoneNumber(String number) {
     if (number.isEmpty) return '';
 
-    String cleanNumber = number.replaceAll(RegExp(r'[^\d+]'), '');
+    String cleanNumber = number.replaceAll(_nonPhoneCharRegExp, '');
 
     if (cleanNumber.startsWith('0')) {
       cleanNumber = '+84${cleanNumber.substring(1)}';

@@ -22,7 +22,12 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
   StreamSubscription<CallRecordingEvent>? _eventSub;
 
   List<CallRecordingItem> _recordings = const [];
-  CallPlaybackState _playbackState = const CallPlaybackState.idle();
+  final ValueNotifier<CallPlaybackState> _playbackStateNotifier =
+      ValueNotifier<CallPlaybackState>(const CallPlaybackState.idle());
+  final ValueNotifier<(String, String)> _playbackTargetNotifier =
+      ValueNotifier<(String, String)>(('', 'idle'));
+  final ValueNotifier<double?> _sliderDragMsNotifier =
+      ValueNotifier<double?>(null);
   CallRecordingDiagnostic _diagnostic = const CallRecordingDiagnostic();
   SystemCallRecSyncStatus _syncStatus = const SystemCallRecSyncStatus();
   bool _isLoading = true;
@@ -37,9 +42,6 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
   _CallFilter _filter = _CallFilter.all;
   bool _isSelectionMode = false;
   final Set<String> _selectedIds = <String>{};
-
-  bool _isDraggingSlider = false;
-  double _sliderDragMs = 0;
 
   static const List<(String, String)> _audioSources = [
     ('auto', 'Tự động (Thử MIC -> Camcorder -> Voice Recognition)'),
@@ -71,8 +73,19 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _eventSub?.cancel();
+    _playbackStateNotifier.dispose();
+    _playbackTargetNotifier.dispose();
+    _sliderDragMsNotifier.dispose();
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _setPlaybackState(CallPlaybackState next) {
+    _playbackStateNotifier.value = next;
+    final target = (next.filePath, next.status);
+    if (_playbackTargetNotifier.value != target) {
+      _playbackTargetNotifier.value = target;
+    }
   }
 
   void _handleRecordingEvent(CallRecordingEvent event) {
@@ -80,9 +93,7 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
     if (event.type == 'recordings_updated') {
       _reloadRecordingsOnly();
     } else if (event.type == 'playback' && event.playbackState != null) {
-      setState(() {
-        _playbackState = event.playbackState!;
-      });
+      _setPlaybackState(event.playbackState!);
     }
   }
 
@@ -108,12 +119,12 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
     final loaded = results[2] as List<CallRecordingItem>;
     final diag = results[5] as CallRecordingDiagnostic;
     final syncStatus = results[6] as SystemCallRecSyncStatus;
+    _setPlaybackState(results[4] as CallPlaybackState);
     setState(() {
       _hasPermissions = results[0] as bool;
       _hasOverlayPermission = results[1] as bool;
       _recordings = loaded;
       _audioSource = results[3] as String;
-      _playbackState = results[4] as CallPlaybackState;
       _diagnostic = diag;
       _syncStatus = syncStatus;
       if (!_didInitialAutoSync && !syncStatus.isReady && diag.silencedBySystem) {
@@ -241,10 +252,10 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
     }).toList();
   }
 
-  CallRecordingItem? get _activePlayingItem {
-    if (!_playbackState.isActive) return null;
+  CallRecordingItem? _findActiveItem(CallPlaybackState playbackState) {
+    if (!playbackState.isActive) return null;
     for (final item in _recordings) {
-      if (item.filePath == _playbackState.filePath) {
+      if (item.filePath == playbackState.filePath) {
         return item;
       }
     }
@@ -270,12 +281,12 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
 
   Future<void> _togglePlay(CallRecordingItem item) async {
     try {
-      if (_playbackState.isPlayingFile(item.filePath)) {
+      if (_playbackStateNotifier.value.isPlayingFile(item.filePath)) {
         final next = await CallRecordingService.pause();
-        if (mounted) setState(() => _playbackState = next);
+        if (mounted) _setPlaybackState(next);
       } else {
         final next = await CallRecordingService.play(item.filePath);
-        if (mounted) setState(() => _playbackState = next);
+        if (mounted) _setPlaybackState(next);
       }
     } catch (e) {
       if (!mounted) return;
@@ -583,7 +594,6 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
     );
     final incomingCount = _recordings.where((e) => e.isIncoming).length;
     final outgoingCount = _recordings.where((e) => e.isOutgoing).length;
-    final activeItem = _activePlayingItem;
 
     return Scaffold(
       appBar: AppBar(
@@ -679,8 +689,16 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                           ),
                   ),
           ),
-          if (activeItem != null || _playbackState.isActive)
-            _buildBottomPlayerBar(activeItem),
+          ValueListenableBuilder<CallPlaybackState>(
+            valueListenable: _playbackStateNotifier,
+            builder: (context, playbackState, _) {
+              final activeItem = _findActiveItem(playbackState);
+              if (activeItem == null && !playbackState.isActive) {
+                return const SizedBox.shrink();
+              }
+              return _buildBottomPlayerBar(activeItem, playbackState);
+            },
+          ),
         ],
       ),
     );
@@ -690,7 +708,7 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (!_hasPermissions || !_hasOverlayPermission)
+        if (!_isLoading && (!_hasPermissions || !_hasOverlayPermission))
           _buildMissingPermissionsCard(),
         _buildSystemSyncCard(),
       ],
@@ -1007,7 +1025,7 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                       Icon(Icons.graphic_eq, size: 14, color: Colors.blue[700]),
                       const SizedBox(width: 4),
                       Text(
-                        _audioSource,
+                        CallRecordingItem.audioSourceShortLabel(_audioSource),
                         style: TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,
@@ -1132,210 +1150,219 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
   }
 
   Widget _buildRecordingCard(CallRecordingItem item) {
-    final isPlaying = _playbackState.isPlayingFile(item.filePath);
-    final isActive = _playbackState.isActiveFile(item.filePath);
     final isSelected = _selectedIds.contains(item.id);
     final callColor = item.isOutgoing ? Colors.blue[700]! : Colors.green[700]!;
 
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      elevation: isActive ? 3 : 1.5,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(
-          color: isActive ? Colors.blue[400]! : Colors.transparent,
-          width: 1.2,
-        ),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onLongPress: () {
-          setState(() {
-            _isSelectionMode = true;
-            _selectedIds.add(item.id);
-          });
-        },
-        onTap: _isSelectionMode
-            ? () {
-                setState(() {
-                  if (isSelected) {
-                    _selectedIds.remove(item.id);
-                    if (_selectedIds.isEmpty) _isSelectionMode = false;
-                  } else {
-                    _selectedIds.add(item.id);
-                  }
-                });
-              }
-            : null,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-          child: Row(
-            children: [
-              if (_isSelectionMode)
-                Checkbox(
-                  value: isSelected,
-                  onChanged: (checked) {
+    return ValueListenableBuilder<(String, String)>(
+      valueListenable: _playbackTargetNotifier,
+      builder: (context, target, _) {
+        final (activePath, status) = target;
+        final isPlaying = status == 'playing' && activePath == item.filePath;
+        final isActive =
+            (status == 'playing' || status == 'paused') &&
+            activePath.isNotEmpty &&
+            activePath == item.filePath;
+
+        return Card(
+          margin: const EdgeInsets.only(bottom: 8),
+          elevation: isActive ? 3 : 1.5,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(
+              color: isActive ? Colors.blue[400]! : Colors.transparent,
+              width: 1.2,
+            ),
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onLongPress: () {
+              setState(() {
+                _isSelectionMode = true;
+                _selectedIds.add(item.id);
+              });
+            },
+            onTap: _isSelectionMode
+                ? () {
                     setState(() {
-                      if (checked == true) {
-                        _selectedIds.add(item.id);
-                      } else {
+                      if (isSelected) {
                         _selectedIds.remove(item.id);
                         if (_selectedIds.isEmpty) _isSelectionMode = false;
+                      } else {
+                        _selectedIds.add(item.id);
                       }
                     });
-                  },
-                )
-              else
-                CircleAvatar(
-                  backgroundColor: callColor,
-                  radius: 20,
-                  child: Icon(
-                    item.isOutgoing ? Icons.call_made : Icons.call_received,
-                    color: Colors.white,
-                    size: 18,
-                  ),
-                ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      item.displayTitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 14.5,
+                  }
+                : null,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+              child: Row(
+                children: [
+                  if (_isSelectionMode)
+                    Checkbox(
+                      value: isSelected,
+                      onChanged: (checked) {
+                        setState(() {
+                          if (checked == true) {
+                            _selectedIds.add(item.id);
+                          } else {
+                            _selectedIds.remove(item.id);
+                            if (_selectedIds.isEmpty) _isSelectionMode = false;
+                          }
+                        });
+                      },
+                    )
+                  else
+                    CircleAvatar(
+                      backgroundColor: callColor,
+                      radius: 20,
+                      child: Icon(
+                        item.isOutgoing ? Icons.call_made : Icons.call_received,
+                        color: Colors.white,
+                        size: 18,
                       ),
                     ),
-                    if (item.contactName.trim().isNotEmpty &&
-                        item.phoneNumber.trim().isNotEmpty)
-                      Text(
-                        item.phoneNumber,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Colors.grey[700],
-                        ),
-                      ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '${item.formattedDateTime} • ${item.formattedDuration} • ${item.formattedFileSize} • ${item.isSystemDialer ? "Hệ thống 2 chiều" : item.audioSource} • Còn ${item.daysRemainingBeforeAutoDelete}d',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: Colors.grey[600],
-                      ),
-                    ),
-                    if (item.isSystemDialer)
-                      Container(
-                        margin: const EdgeInsets.only(top: 4),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.teal[50],
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: Colors.teal[200]!),
-                        ),
-                        child: Text(
-                          'Ghi âm hệ thống · 2 chiều VoLTE',
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            color: Colors.teal[800],
-                            fontWeight: FontWeight.w600,
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          item.displayTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 14.5,
                           ),
                         ),
-                      ),
-                    if (item.isSilentRecording)
-                      ValueListenableBuilder<AppSettings>(
-                        valueListenable: AppSettingsService.notifier,
-                        builder: (context, settings, _) {
-                          if (!settings.callRecordingSilenceWarningEnabled) {
-                            return const SizedBox.shrink();
-                          }
-                          return Padding(
-                            padding: const EdgeInsets.only(top: 3),
+                        if (item.contactName.trim().isNotEmpty &&
+                            item.phoneNumber.trim().isNotEmpty)
+                          Text(
+                            item.phoneNumber,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Colors.grey[700],
+                            ),
+                          ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${item.formattedDateTime} • ${item.formattedDuration} • ${item.formattedFileSize} • ${item.isSystemDialer ? "Hệ thống 2 chiều" : item.audioSourceLabel} • Còn ${item.daysRemainingBeforeAutoDelete}d',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: Colors.grey[600],
+                          ),
+                        ),
+                        if (item.isSystemDialer)
+                          Container(
+                            margin: const EdgeInsets.only(top: 4),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.teal[50],
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: Colors.teal[200]!),
+                            ),
                             child: Text(
-                              '⚠ File không có tín hiệu âm (bị hệ thống chặn mic khi gọi)',
+                              'Ghi âm hệ thống · 2 chiều VoLTE',
                               style: TextStyle(
-                                fontSize: 11,
-                                color: Colors.orange[800],
+                                fontSize: 10.5,
+                                color: Colors.teal[800],
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
-                          );
-                        },
-                      ),
-                  ],
-                ),
-              ),
-              if (!_isSelectionMode) ...[
-                IconButton(
-                  tooltip: isPlaying ? 'Tạm dừng' : 'Nghe ghi âm',
-                  icon: Icon(
-                    isPlaying
-                        ? Icons.pause_circle_filled
-                        : Icons.play_circle_fill,
-                    color: isActive ? Colors.blue[700] : Colors.teal[700],
-                    size: 32,
-                  ),
-                  onPressed: () => _togglePlay(item),
-                ),
-                PopupMenuButton<String>(
-                  padding: EdgeInsets.zero,
-                  icon: Icon(Icons.more_vert, color: Colors.grey[700]),
-                  onSelected: (action) {
-                    if (action == 'share') {
-                      _shareItem(item);
-                    } else if (action == 'delete') {
-                      _deleteSingle(item);
-                    }
-                  },
-                  itemBuilder: (context) => [
-                    const PopupMenuItem(
-                      value: 'share',
-                      child: Row(
-                        children: [
-                          Icon(Icons.share, size: 18),
-                          SizedBox(width: 8),
-                          Text('Chia sẻ file ghi âm'),
-                        ],
-                      ),
-                    ),
-                    PopupMenuItem(
-                      value: 'delete',
-                      child: Row(
-                        children: [
-                          Icon(Icons.delete_outline,
-                              size: 18, color: Colors.red[700]),
-                          const SizedBox(width: 8),
-                          Text(
-                            'Xóa file này',
-                            style: TextStyle(color: Colors.red[700]),
                           ),
-                        ],
+                        if (item.isSilentRecording)
+                          ValueListenableBuilder<AppSettings>(
+                            valueListenable: AppSettingsService.notifier,
+                            builder: (context, settings, _) {
+                              if (!settings.callRecordingSilenceWarningEnabled) {
+                                return const SizedBox.shrink();
+                              }
+                              return Padding(
+                                padding: const EdgeInsets.only(top: 3),
+                                child: Text(
+                                  '⚠ File không có tín hiệu âm (bị hệ thống chặn mic khi gọi)',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: Colors.orange[800],
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (!_isSelectionMode) ...[
+                    IconButton(
+                      tooltip: isPlaying ? 'Tạm dừng' : 'Nghe ghi âm',
+                      icon: Icon(
+                        isPlaying
+                            ? Icons.pause_circle_filled
+                            : Icons.play_circle_fill,
+                        color: isActive ? Colors.blue[700] : Colors.teal[700],
+                        size: 32,
                       ),
+                      onPressed: () => _togglePlay(item),
+                    ),
+                    PopupMenuButton<String>(
+                      padding: EdgeInsets.zero,
+                      icon: Icon(Icons.more_vert, color: Colors.grey[700]),
+                      onSelected: (action) {
+                        if (action == 'share') {
+                          _shareItem(item);
+                        } else if (action == 'delete') {
+                          _deleteSingle(item);
+                        }
+                      },
+                      itemBuilder: (context) => [
+                        const PopupMenuItem(
+                          value: 'share',
+                          child: Row(
+                            children: [
+                              Icon(Icons.share, size: 18),
+                              SizedBox(width: 8),
+                              Text('Chia sẻ file ghi âm'),
+                            ],
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'delete',
+                          child: Row(
+                            children: [
+                              Icon(Icons.delete_outline,
+                                  size: 18, color: Colors.red[700]),
+                              const SizedBox(width: 8),
+                              Text(
+                                'Xóa file này',
+                                style: TextStyle(color: Colors.red[700]),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                   ],
-                ),
-              ],
-            ],
+                ],
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
-  Widget _buildBottomPlayerBar(CallRecordingItem? activeItem) {
-    final totalMs = _playbackState.durationMs > 0
-        ? _playbackState.durationMs
+  Widget _buildBottomPlayerBar(
+    CallRecordingItem? activeItem,
+    CallPlaybackState playbackState,
+  ) {
+    final totalMs = playbackState.durationMs > 0
+        ? playbackState.durationMs
         : (activeItem?.durationMs ?? 1);
     final safeMax = totalMs > 0 ? totalMs.toDouble() : 1.0;
-    final rawPos = _isDraggingSlider
-        ? _sliderDragMs
-        : _playbackState.positionMs.toDouble();
-    final sliderValue = rawPos.clamp(0.0, safeMax);
 
     return Material(
       elevation: 8,
@@ -1366,19 +1393,19 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                     ),
                   ),
                   IconButton(
-                    tooltip: _playbackState.isPlaying ? 'Tạm dừng' : 'Tiếp tục',
+                    tooltip: playbackState.isPlaying ? 'Tạm dừng' : 'Tiếp tục',
                     icon: Icon(
-                      _playbackState.isPlaying
+                      playbackState.isPlaying
                           ? Icons.pause_circle
                           : Icons.play_circle,
                       color: Colors.white,
                       size: 28,
                     ),
                     onPressed: () async {
-                      final next = _playbackState.isPlaying
+                      final next = playbackState.isPlaying
                           ? await CallRecordingService.pause()
                           : await CallRecordingService.resume();
-                      if (mounted) setState(() => _playbackState = next);
+                      if (mounted) _setPlaybackState(next);
                     },
                   ),
                   if (activeItem != null)
@@ -1399,57 +1426,68 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                       size: 22,
                     ),
                     onPressed: () async {
+                      _sliderDragMsNotifier.value = null;
                       final next = await CallRecordingService.stop();
-                      if (mounted) setState(() => _playbackState = next);
+                      if (mounted) _setPlaybackState(next);
                     },
                   ),
                 ],
               ),
-              Row(
-                children: [
-                  Text(
-                    CallRecordingItem.formatDurationMs(sliderValue.round()),
-                    style: const TextStyle(color: Colors.white70, fontSize: 11),
-                  ),
-                  Expanded(
-                    child: SliderTheme(
-                      data: SliderTheme.of(context).copyWith(
-                        thumbShape: const RoundSliderThumbShape(
-                          enabledThumbRadius: 6,
+              ValueListenableBuilder<double?>(
+                valueListenable: _sliderDragMsNotifier,
+                builder: (context, dragMs, _) {
+                  final rawPos = dragMs ?? playbackState.positionMs.toDouble();
+                  final sliderValue = rawPos.clamp(0.0, safeMax);
+                  return Row(
+                    children: [
+                      Text(
+                        CallRecordingItem.formatDurationMs(sliderValue.round()),
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 11,
                         ),
-                        trackHeight: 3,
-                        activeTrackColor: Colors.lightBlueAccent,
-                        inactiveTrackColor: Colors.white24,
-                        thumbColor: Colors.white,
                       ),
-                      child: Slider(
-                        min: 0,
-                        max: safeMax,
-                        value: sliderValue,
-                        onChangeStart: (v) {
-                          setState(() {
-                            _isDraggingSlider = true;
-                            _sliderDragMs = v;
-                          });
-                        },
-                        onChanged: (v) {
-                          setState(() => _sliderDragMs = v);
-                        },
-                        onChangeEnd: (v) async {
-                          setState(() => _isDraggingSlider = false);
-                          final next = await CallRecordingService.seekTo(
-                            v.round(),
-                          );
-                          if (mounted) setState(() => _playbackState = next);
-                        },
+                      Expanded(
+                        child: SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                            thumbShape: const RoundSliderThumbShape(
+                              enabledThumbRadius: 6,
+                            ),
+                            trackHeight: 3,
+                            activeTrackColor: Colors.lightBlueAccent,
+                            inactiveTrackColor: Colors.white24,
+                            thumbColor: Colors.white,
+                          ),
+                          child: Slider(
+                            min: 0,
+                            max: safeMax,
+                            value: sliderValue,
+                            onChangeStart: (v) {
+                              _sliderDragMsNotifier.value = v;
+                            },
+                            onChanged: (v) {
+                              _sliderDragMsNotifier.value = v;
+                            },
+                            onChangeEnd: (v) async {
+                              _sliderDragMsNotifier.value = null;
+                              final next = await CallRecordingService.seekTo(
+                                v.round(),
+                              );
+                              if (mounted) _setPlaybackState(next);
+                            },
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                  Text(
-                    CallRecordingItem.formatDurationMs(totalMs),
-                    style: const TextStyle(color: Colors.white70, fontSize: 11),
-                  ),
-                ],
+                      Text(
+                        CallRecordingItem.formatDurationMs(totalMs),
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
             ],
           ),

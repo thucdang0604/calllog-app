@@ -60,41 +60,70 @@ class _PaymentReconciliationScreenState
   bool _backupBusy = false;
   String? _error;
 
-  List<_PaymentRecord> get _trackableRecords => _records
-      .where(
-        (record) =>
-            record.channel == 'zalo' ||
-            record.smsStatus == 'sent' ||
-            record.smsStatus == 'simulated' ||
-            record.smsStatus.isEmpty,
-      )
-      .toList();
+  bool get _hasActiveFilter =>
+      _channelFilter != 'all' || _searchController.text.trim().isNotEmpty;
 
-  List<_PaymentRecord> get _filteredRecords {
+  ({
+    List<_PaymentRecord> pending,
+    List<_PaymentRecord> received,
+    List<_PaymentRecord> done,
+    int pendingTotal,
+    int receivedTotal,
+    int doneTotal,
+    int repliedPendingCount,
+  }) _partitionFilteredRecords() {
     final query = _searchController.text.trim().toLowerCase();
-    return _trackableRecords.where((record) {
+    final pending = <_PaymentRecord>[];
+    final received = <_PaymentRecord>[];
+    final done = <_PaymentRecord>[];
+    var pendingTotal = 0;
+    var receivedTotal = 0;
+    var doneTotal = 0;
+    var repliedPendingCount = 0;
+
+    for (final record in _records) {
+      final isTrackable =
+          record.channel == 'zalo' ||
+          record.smsStatus == 'sent' ||
+          record.smsStatus == 'simulated' ||
+          record.smsStatus.isEmpty;
+      if (!isTrackable) continue;
       if (_channelFilter != 'all' && record.channel != _channelFilter) {
-        return false;
+        continue;
       }
-      if (query.isEmpty) return true;
-      return <String>[
-        record.phone,
-        record.amount,
-        record.orderCode,
-        record.message,
-        record.replyMessage,
-      ].any((value) => value.toLowerCase().contains(query));
-    }).toList();
+      if (query.isNotEmpty) {
+        final matches =
+            record.phone.toLowerCase().contains(query) ||
+            record.amount.toLowerCase().contains(query) ||
+            record.orderCode.toLowerCase().contains(query) ||
+            record.message.toLowerCase().contains(query) ||
+            record.replyMessage.toLowerCase().contains(query);
+        if (!matches) continue;
+      }
+
+      if (record.isPending) {
+        pending.add(record);
+        pendingTotal += record.amountValue;
+        if (record.customerReplied) repliedPendingCount++;
+      } else if (record.isReceived) {
+        received.add(record);
+        receivedTotal += record.amountValue;
+      } else if (record.isDone) {
+        done.add(record);
+        doneTotal += record.amountValue;
+      }
+    }
+
+    return (
+      pending: pending,
+      received: received,
+      done: done,
+      pendingTotal: pendingTotal,
+      receivedTotal: receivedTotal,
+      doneTotal: doneTotal,
+      repliedPendingCount: repliedPendingCount,
+    );
   }
-
-  List<_PaymentRecord> get _pending =>
-      _filteredRecords.where((record) => record.isPending).toList();
-
-  List<_PaymentRecord> get _received =>
-      _filteredRecords.where((record) => record.isReceived).toList();
-
-  List<_PaymentRecord> get _done =>
-      _filteredRecords.where((record) => record.isDone).toList();
 
   List<_PaymentRecord> get _allReceived =>
       _records.where((record) => record.isReceived).toList();
@@ -161,7 +190,34 @@ class _PaymentReconciliationScreenState
         'id': record.id,
         'received': received,
       });
-      await _loadRecords();
+      await _loadRecords(showLoading: false);
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            received
+                ? 'Đã chuyển ${record.phone} sang Đã nhận.'
+                : 'Đã chuyển ${record.phone} về Chờ chuyển.',
+          ),
+          duration: const Duration(seconds: 4),
+          action: SnackBarAction(
+            label: 'Hoàn tác',
+            onPressed: () async {
+              try {
+                await _channel.invokeMethod<bool>(
+                  'setPaymentTrackingReceived',
+                  {'id': record.id, 'received': !received},
+                );
+                if (mounted) {
+                  await _loadRecords(showLoading: false);
+                }
+              } catch (_) {}
+            },
+          ),
+        ),
+      );
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -194,7 +250,9 @@ class _PaymentReconciliationScreenState
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('✅ Đã lưu ảnh POD và chuyển sang danh sách Đã xong (Done)!'),
+          content: Text(
+            '✅ Đã lưu ảnh POD vào Pictures/POD và chuyển sang danh sách Đã xong!',
+          ),
           backgroundColor: Colors.green,
           duration: Duration(seconds: 2),
         ),
@@ -222,6 +280,7 @@ class _PaymentReconciliationScreenState
             child: const Text('Hủy'),
           ),
           FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
             onPressed: () => Navigator.of(dialogContext).pop(true),
             child: const Text('Xóa'),
           ),
@@ -235,7 +294,7 @@ class _PaymentReconciliationScreenState
         'deletePaymentTrackingRecord',
         {'id': record.id},
       );
-      await _loadRecords();
+      await _loadRecords(showLoading: false);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -295,15 +354,20 @@ class _PaymentReconciliationScreenState
     }
   }
 
-  Future<void> _clearDoneRecords() async {
-    if (_allDone.isEmpty) return;
+  Future<void> _clearDoneRecords(int visibleCount) async {
+    final totalCount = _allDone.length;
+    if (totalCount == 0) return;
+    final filterNotice = _hasActiveFilter
+        ? '\n\n⚠️ Bạn đang bật bộ lọc (đang hiển thị $visibleCount/$totalCount khoản). '
+              'Thao tác này sẽ xóa TẤT CẢ $totalCount khoản Đã xong trên mọi kênh!'
+        : '';
     final shouldClear = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Xóa các khoản Đã xong (Done)?'),
+        title: const Text('Xóa các khoản Đã xong?'),
         content: Text(
-          'Sẽ xóa toàn bộ ${_allDone.length} khoản đã hoàn tất (Done) và ảnh lưu kèm. '
-          'Các khoản đang chờ và đã nhận sẽ được giữ lại.',
+          'Sẽ xóa toàn bộ $totalCount khoản Đã xong và ảnh lưu kèm. '
+          'Các khoản đang chờ và đã nhận sẽ được giữ lại.$filterNotice',
         ),
         actions: [
           TextButton(
@@ -313,7 +377,7 @@ class _PaymentReconciliationScreenState
           FilledButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
             style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            child: const Text('Xóa tất cả'),
+            child: Text('Xóa tất cả ($totalCount)'),
           ),
         ],
       ),
@@ -324,10 +388,10 @@ class _PaymentReconciliationScreenState
       final removed = await _channel.invokeMethod<int>(
         'clearDonePaymentRecords',
       );
-      await _loadRecords();
+      await _loadRecords(showLoading: false);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Đã xóa ${removed ?? 0} khoản đã xong (Done).')),
+        SnackBar(content: Text('Đã xóa ${removed ?? 0} khoản Đã xong.')),
       );
     } catch (error) {
       if (!mounted) return;
@@ -337,15 +401,20 @@ class _PaymentReconciliationScreenState
     }
   }
 
-  Future<void> _clearReceivedRecords() async {
-    if (_allReceived.isEmpty) return;
+  Future<void> _clearReceivedRecords(int visibleCount) async {
+    final totalCount = _allReceived.length;
+    if (totalCount == 0) return;
+    final filterNotice = _hasActiveFilter
+        ? '\n\n⚠️ Bạn đang bật bộ lọc (đang hiển thị $visibleCount/$totalCount khoản). '
+              'Thao tác này sẽ xóa TẤT CẢ $totalCount khoản Đã nhận trên mọi kênh!'
+        : '';
     final shouldClear = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Xóa các khoản đã nhận?'),
+        title: const Text('Xóa các khoản Đã nhận?'),
         content: Text(
-          'Sẽ xóa ${_allReceived.length} khoản đã nhận và ảnh lưu kèm. '
-          'Các khoản đang chờ sẽ được giữ lại.',
+          'Sẽ xóa toàn bộ $totalCount khoản Đã nhận và ảnh lưu kèm. '
+          'Các khoản đang chờ sẽ được giữ lại.$filterNotice',
         ),
         actions: [
           TextButton(
@@ -354,7 +423,8 @@ class _PaymentReconciliationScreenState
           ),
           FilledButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Xóa'),
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            child: Text('Xóa tất cả ($totalCount)'),
           ),
         ],
       ),
@@ -365,10 +435,10 @@ class _PaymentReconciliationScreenState
       final removed = await _channel.invokeMethod<int>(
         'clearReceivedPaymentRecords',
       );
-      await _loadRecords();
+      await _loadRecords(showLoading: false);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Đã xóa ${removed ?? 0} khoản đã nhận.')),
+        SnackBar(content: Text('Đã xóa ${removed ?? 0} khoản Đã nhận.')),
       );
     } catch (error) {
       if (!mounted) return;
@@ -522,21 +592,10 @@ class _PaymentReconciliationScreenState
 
   @override
   Widget build(BuildContext context) {
-    final pendingRecords = _pending;
-    final receivedRecords = _received;
-    final doneRecords = _done;
-    final pendingTotal = pendingRecords.fold<int>(
-      0,
-      (total, record) => total + record.amountValue,
-    );
-    final receivedTotal = receivedRecords.fold<int>(
-      0,
-      (total, record) => total + record.amountValue,
-    );
-    final doneTotal = doneRecords.fold<int>(
-      0,
-      (total, record) => total + record.amountValue,
-    );
+    final partitioned = _partitionFilteredRecords();
+    final pendingRecords = partitioned.pending;
+    final receivedRecords = partitioned.received;
+    final doneRecords = partitioned.done;
 
     final mainBody = _isLoading
         ? const Center(child: CircularProgressIndicator())
@@ -566,7 +625,15 @@ class _PaymentReconciliationScreenState
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    _buildSummaryCard(pendingTotal, receivedTotal, doneTotal),
+                    _buildSummaryCard(
+                      pendingCount: pendingRecords.length,
+                      receivedCount: receivedRecords.length,
+                      doneCount: doneRecords.length,
+                      pendingTotal: partitioned.pendingTotal,
+                      receivedTotal: partitioned.receivedTotal,
+                      doneTotal: partitioned.doneTotal,
+                      repliedPendingCount: partitioned.repliedPendingCount,
+                    ),
                       const SizedBox(height: 8),
                       TextField(
                         controller: _searchController,
@@ -731,10 +798,15 @@ class _PaymentReconciliationScreenState
     );
   }
 
-  Widget _buildSummaryCard(int pendingTotal, int receivedTotal, int doneTotal) {
-    final repliedPendingCount = _pending
-        .where((record) => record.customerReplied)
-        .length;
+  Widget _buildSummaryCard({
+    required int pendingCount,
+    required int receivedCount,
+    required int doneCount,
+    required int pendingTotal,
+    required int receivedTotal,
+    required int doneTotal,
+    required int repliedPendingCount,
+  }) {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
       decoration: BoxDecoration(
@@ -750,7 +822,7 @@ class _PaymentReconciliationScreenState
               Expanded(
                 child: _buildSummaryItem(
                   label: 'Chờ chuyển',
-                  count: _pending.length,
+                  count: pendingCount,
                   total: pendingTotal,
                   color: Colors.orange.shade800,
                   onTap: () => _tabController.animateTo(0),
@@ -760,7 +832,7 @@ class _PaymentReconciliationScreenState
               Expanded(
                 child: _buildSummaryItem(
                   label: 'Đã nhận',
-                  count: _received.length,
+                  count: receivedCount,
                   total: receivedTotal,
                   color: Colors.blue.shade700,
                   onTap: () => _tabController.animateTo(1),
@@ -770,7 +842,7 @@ class _PaymentReconciliationScreenState
               Expanded(
                 child: _buildSummaryItem(
                   label: 'Đã xong',
-                  count: _done.length,
+                  count: doneCount,
                   total: doneTotal,
                   color: Colors.green.shade700,
                   onTap: () => _tabController.animateTo(2),
@@ -943,7 +1015,7 @@ class _PaymentReconciliationScreenState
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                         visualDensity: VisualDensity.compact,
                       ),
-                      onPressed: _clearReceivedRecords,
+                      onPressed: () => _clearReceivedRecords(records.length),
                       icon: const Icon(Icons.delete_sweep, size: 16),
                       label: const Text('Xóa sạch', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
                     ),
@@ -1008,7 +1080,7 @@ class _PaymentReconciliationScreenState
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                         visualDensity: VisualDensity.compact,
                       ),
-                      onPressed: _clearDoneRecords,
+                      onPressed: () => _clearDoneRecords(records.length),
                       icon: const Icon(Icons.delete_sweep, size: 16),
                       label: const Text('Xóa sạch', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
                     ),
@@ -1035,7 +1107,10 @@ class _PaymentReconciliationScreenState
   }
 
   Widget _buildRecordCard(_PaymentRecord record, {required String status}) {
-    final phoneDigits = record.phone.replaceAll(RegExp(r'[^0-9]'), '');
+    final phoneDigits = record.phone.replaceAll(
+      _PaymentRecord._nonDigitRegExp,
+      '',
+    );
     final lastFour = phoneDigits.length <= 4
         ? phoneDigits
         : phoneDigits.substring(phoneDigits.length - 4);
@@ -1044,12 +1119,12 @@ class _PaymentReconciliationScreenState
             borderRadius: BorderRadius.circular(8),
             child: Image.file(
               File(record.imagePath),
-              width: 52,
-              height: 52,
-              cacheWidth: (52 * MediaQuery.of(context).devicePixelRatio)
+              width: 48,
+              height: 48,
+              cacheWidth: (48 * MediaQuery.of(context).devicePixelRatio)
                   .round(),
               fit: BoxFit.cover,
-            errorBuilder: (_, __, ___) => _recordIcon(status, record.channel),
+              errorBuilder: (_, __, ___) => _recordIcon(status, record.channel),
             ),
           )
         : _recordIcon(status, record.channel);
@@ -1063,6 +1138,8 @@ class _PaymentReconciliationScreenState
                   ? Colors.deepOrange.shade50
                   : (record.customerReplied ? Colors.lightBlue.shade50 : null)),
       child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+        horizontalTitleGap: 10,
         onTap: () => _showRecordDetails(record),
         leading: leading,
         title: Row(
@@ -1070,6 +1147,8 @@ class _PaymentReconciliationScreenState
             Expanded(
               child: Text(
                 record.phone,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
             ),
@@ -1181,35 +1260,87 @@ class _PaymentReconciliationScreenState
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (status == 'pending')
+              Checkbox(
+                visualDensity: VisualDensity.compact,
+                value: false,
+                onChanged: (value) => _setReceived(record, value ?? false),
+              ),
             if (status == 'received') ...[
               if (record.imagePath.isNotEmpty)
                 IconButton(
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                  padding: EdgeInsets.zero,
                   tooltip: 'Tải ảnh POD & Chuyển sang Đã xong',
-                  icon: const Icon(Icons.download_for_offline, color: Colors.blue),
+                  icon: const Icon(
+                    Icons.download_for_offline,
+                    color: Colors.blue,
+                    size: 22,
+                  ),
                   onPressed: () => _saveImageAndMarkDone(record),
                 ),
               IconButton(
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                padding: EdgeInsets.zero,
                 tooltip: 'Chuyển sang Đã xong',
-                icon: const Icon(Icons.task_alt, color: Colors.green),
+                icon: const Icon(Icons.task_alt, color: Colors.green, size: 22),
                 onPressed: () => _setStatus(record, 'done'),
               ),
             ],
             if (status == 'done')
               IconButton(
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                padding: EdgeInsets.zero,
                 tooltip: 'Chuyển lại về Đã nhận',
-                icon: const Icon(Icons.undo, color: Colors.grey),
+                icon: const Icon(Icons.undo, color: Colors.grey, size: 20),
                 onPressed: () => _setStatus(record, 'received'),
               ),
-            IconButton(
-              tooltip: 'Xóa khoản này',
-              onPressed: () => _deleteRecord(record),
-              icon: const Icon(Icons.delete_outline),
+            PopupMenuButton<String>(
+              tooltip: 'Tùy chọn khoản này',
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 36),
+              icon: Icon(Icons.more_vert, size: 20, color: Colors.grey.shade700),
+              onSelected: (action) {
+                if (action == 'uncheck_received') {
+                  _setReceived(record, false);
+                } else if (action == 'delete') {
+                  _deleteRecord(record);
+                }
+              },
+              itemBuilder: (_) => [
+                if (status == 'received')
+                  const PopupMenuItem(
+                    value: 'uncheck_received',
+                    child: Row(
+                      children: [
+                        Icon(Icons.undo, size: 18),
+                        SizedBox(width: 8),
+                        Text('Chuyển về Chờ chuyển'),
+                      ],
+                    ),
+                  ),
+                PopupMenuItem(
+                  value: 'delete',
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.delete_outline,
+                        size: 18,
+                        color: Colors.red.shade700,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Xóa khoản này',
+                        style: TextStyle(color: Colors.red.shade700),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
-            if (status != 'done')
-              Checkbox(
-                value: status == 'received',
-                onChanged: (value) => _setReceived(record, value ?? false),
-              ),
           ],
         ),
       ),
@@ -1253,6 +1384,8 @@ class _PaymentReconciliationScreenState
 }
 
 class _PaymentRecord {
+  static final RegExp _nonDigitRegExp = RegExp(r'[^0-9]');
+
   const _PaymentRecord({
     required this.id,
     required this.channel,
@@ -1298,7 +1431,7 @@ class _PaymentRecord {
 
   factory _PaymentRecord.fromMap(Map<dynamic, dynamic> map) {
     final amount = map['amount']?.toString() ?? '';
-    final digits = amount.replaceAll(RegExp(r'[^0-9]'), '');
+    final digits = amount.replaceAll(_nonDigitRegExp, '');
     return _PaymentRecord(
       id: map['id']?.toString() ?? '',
       channel: map['channel']?.toString() ?? 'sms',
@@ -1466,7 +1599,7 @@ class _PaymentRecordDetailsScreenState
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            '✅ Đã lưu ảnh POD vào Pictures/PaymentReceipts và chuyển sang danh sách Đã xong (Done)!',
+            '✅ Đã lưu ảnh POD vào Pictures/POD và chuyển sang danh sách Đã xong!',
           ),
           backgroundColor: Colors.green,
         ),

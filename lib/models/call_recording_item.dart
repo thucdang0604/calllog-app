@@ -128,14 +128,40 @@ class CallRecordingItem {
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
 
+  static final RegExp _nonDigitRegExp = RegExp(r'\D');
+
+  String get audioSourceLabel => audioSourceDisplayLabel(audioSource);
+
   static String normalizePhone(String? raw) {
     if (raw == null || raw.trim().isEmpty) return '';
-    final digits = raw.replaceAll(RegExp(r'\D'), '');
+    final digits = raw.replaceAll(_nonDigitRegExp, '');
     if (digits.isEmpty) return '';
     final local = (digits.startsWith('84') && digits.length >= 10)
         ? '0${digits.substring(2)}'
         : digits;
     return local.length > 10 ? local.substring(local.length - 9) : local;
+  }
+
+  static String audioSourceShortLabel(String key) {
+    switch (key.toLowerCase()) {
+      case 'mic':
+        return 'Micro (MIC)';
+      case 'camcorder':
+        return 'Camcorder';
+      case 'voice_recognition':
+        return 'Nhận diện giọng';
+      case 'voice_communication':
+        return 'Loa thoại / VoIP';
+      case 'voice_call':
+        return 'Thu 2 chiều';
+      case 'unprocessed':
+        return 'Mic thô';
+      case 'system_dialer':
+        return 'Hệ thống 2 chiều';
+      case 'auto':
+      default:
+        return 'Nguồn: Tự động';
+    }
   }
 
   static String audioSourceDisplayLabel(String key) {
@@ -145,7 +171,7 @@ class CallRecordingItem {
       case 'camcorder':
         return 'Camcorder Mic (Loa ngoài / ít lọc âm)';
       case 'voice_recognition':
-        return 'Voice Recognition';
+        return 'Nhận diện giọng nói (Voice Recognition)';
       case 'voice_communication':
         return 'Voice Communication (VoIP/Loa thoại)';
       case 'voice_call':

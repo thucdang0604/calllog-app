@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/scanned_barcode_item.dart';
@@ -71,7 +72,9 @@ class BarcodeScannerService {
 
       if (jsonStr == null || jsonStr.isEmpty) return [];
 
-      final loaded = _decodeItems(jsonStr);
+      final loaded = jsonStr.length >= 32768
+          ? await compute(_decodeItems, jsonStr)
+          : _decodeItems(jsonStr);
       final pruned = await _pruneExpiredPhotos(loaded);
       if (pruned.changed) {
         await saveHistory(pruned.items);
@@ -95,9 +98,15 @@ class BarcodeScannerService {
     }
   }
 
+  static String _encodeItems(List<ScannedBarcodeItem> items) {
+    return jsonEncode(items.map((e) => e.toJson()).toList());
+  }
+
   static Future<void> saveHistory(List<ScannedBarcodeItem> items) async {
     try {
-      final encoded = jsonEncode(items.map((e) => e.toJson()).toList());
+      final encoded = items.length >= 200
+          ? await compute(_encodeItems, List<ScannedBarcodeItem>.from(items))
+          : _encodeItems(items);
       final savedNative = await _saveToNativeFile(encoded);
       if (!savedNative) {
         final prefs = await SharedPreferences.getInstance();
@@ -264,10 +273,14 @@ class BarcodeScannerService {
   }
 
   static Future<void> deleteAllImages(List<ScannedBarcodeItem> items) async {
+    final deletions = <Future<void>>[];
     for (final item in items) {
       if (item.hasImage) {
-        await deleteImageFile(item.imagePath);
+        deletions.add(deleteImageFile(item.imagePath));
       }
+    }
+    if (deletions.isNotEmpty) {
+      await Future.wait(deletions);
     }
   }
 
