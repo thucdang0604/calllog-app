@@ -5,6 +5,12 @@
     <exclude domain="sharedpref" path="payment_account.xml" />
     <exclude domain="sharedpref" path="nv_sms_license_prefs.xml" />
     <exclude domain="sharedpref" path="fake_sms_role.xml" />
+    <exclude domain="sharedpref" path="floating_window_state.xml" />
+    <exclude domain="sharedpref" path="timemark_address.xml" />
+    <exclude domain="sharedpref" path="FlutterSharedPreferences.xml" />
+    <exclude domain="sharedpref" path="fake_gps_state.xml" />
     <exclude domain="file" path="payment_receipts/" />
     <exclude domain="file" path="call_recordings/" />
+    <exclude domain="file" path="barcode_history.json" />
+    <exclude domain="file" path="barcode_scan_photos/" />
 </full-backup-content>

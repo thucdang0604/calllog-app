@@ -170,6 +170,21 @@ public final class LicenseManager {
         void onResult(TrialResult result);
     }
 
+    private static final int MAX_RESPONSE_BYTES = 64 * 1024;
+
+    private static void validateLicenseEndpointUrl(URL url) {
+        String protocol = url.getProtocol() == null ? "" : url.getProtocol().toLowerCase(Locale.ROOT);
+        if ("https".equals(protocol)) return;
+        String host = url.getHost() == null ? "" : url.getHost().toLowerCase(Locale.ROOT);
+        boolean isLoopback = "10.0.2.2".equals(host)
+            || "127.0.0.1".equals(host)
+            || "localhost".equals(host)
+            || "::1".equals(host)
+            || "[::1]".equals(host);
+        if ("http".equals(protocol) && isLoopback) return;
+        throw new SecurityException("Kết nối máy chủ bản quyền bắt buộc sử dụng HTTPS.");
+    }
+
     /** Checks and consumes a trial on the server so reinstalling cannot reset the quota. */
     public static void consumeTrialAsync(Context context, String requestId, TrialCallback callback) {
         Context appContext = context.getApplicationContext();
@@ -178,7 +193,9 @@ public final class LicenseManager {
             HttpURLConnection connection = null;
             try {
                 URL url = new URL(BuildConfig.LICENSE_API_BASE_URL + "/trial/consume");
+                validateLicenseEndpointUrl(url);
                 connection = (HttpURLConnection) url.openConnection();
+                connection.setInstanceFollowRedirects(false);
                 connection.setConnectTimeout(10_000);
                 connection.setReadTimeout(10_000);
                 connection.setRequestMethod("POST");
@@ -198,8 +215,15 @@ public final class LicenseManager {
                 if (body != null) {
                     try (InputStream input = body) {
                         byte[] buffer = new byte[2048];
+                        int total = 0;
                         int count;
-                        while ((count = input.read(buffer)) != -1) responseBytes.write(buffer, 0, count);
+                        while ((count = input.read(buffer)) != -1) {
+                            total += count;
+                            if (total > MAX_RESPONSE_BYTES) {
+                                throw new IllegalStateException("Phản hồi từ máy chủ vượt quá giới hạn cho phép.");
+                            }
+                            responseBytes.write(buffer, 0, count);
+                        }
                     }
                 }
                 JSONObject response = new JSONObject(responseBytes.toString(StandardCharsets.UTF_8.name()));

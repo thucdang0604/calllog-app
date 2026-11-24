@@ -62,6 +62,15 @@ internal object SystemCallRecordingSync {
     private val syncLock = Any()
     private val syncExecutor = Executors.newSingleThreadScheduledExecutor()
 
+    private val FULL_TS_REGEX = Regex("""(20\d{2})[-_]?([01]\d)[-_]?([0-3]\d)[-_]?([0-2]\d)[-_]?([0-5]\d)[-_]?([0-5]\d)""")
+    private val SHORT_TS_REGEX = Regex("""(\d{2})([01]\d)([0-3]\d)[-_]([0-2]\d)([0-5]\d)([0-5]\d)""")
+    private val PAREN_PHONE_REGEX = Regex("""\((\+?\d[\d\s\-]{7,15}\d)\)""")
+    private val GENERIC_PHONE_REGEX = Regex("""(\+?84\d{8,10}|0\d{8,10}|\d{9,11})""")
+    private val NON_PHONE_CHARS_REGEX = Regex("""[^\d+]""")
+    private val PARENS_CONTENT_REGEX = Regex("""\([^)]*\)""")
+    private val CALL_PREFIX_REGEX = Regex("""^(call recording|ghi âm cuộc gọi|cuộc gọi|call)[\s_-]*""", RegexOption.IGNORE_CASE)
+    private val NON_DIGIT_REGEX = Regex("""\D""")
+
     private data class CandidateFile(
         val displayName: String,
         val sizeBytes: Long,
@@ -254,14 +263,19 @@ internal object SystemCallRecordingSync {
                 }
                 scannedCount = limited.size
 
+                val knownSigs = CallRecordingStore.getKnownSystemSignatures(appCtx)
                 for (cand in limited) {
                     val sig = cand.signature()
-                    if (CallRecordingStore.hasSystemSignature(appCtx, sig)) {
+                    if (knownSigs.contains(sig)) {
                         continue
                     }
                     if (importCandidate(appCtx, cand, sig)) {
+                        knownSigs.add(sig)
                         importedCount++
                     }
+                }
+                if (importedCount > 0) {
+                    CallRecordingEventBus.notifyRecordingsUpdated()
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Lỗi đồng bộ ghi âm máy ($trigger)", e)
@@ -369,7 +383,8 @@ internal object SystemCallRecordingSync {
                 callLogId = matchedCallLog?.callLogId ?: -1,
                 peakAmplitude = 1000,
                 origin = "system_dialer",
-                sourceSignature = signature
+                sourceSignature = signature,
+                notify = false
             )
             return true
         } catch (e: Exception) {
@@ -607,15 +622,13 @@ internal object SystemCallRecordingSync {
         // 1) Tách timestamp trước để tránh nhận nhầm chuỗi 14 số yyyyMMddHHmmss thành số điện thoại
         var parsedTs: Long? = null
         var work = base
-        val fullTsRegex = Regex("""(20\d{2})[-_]?([01]\d)[-_]?([0-3]\d)[-_]?([0-2]\d)[-_]?([0-5]\d)[-_]?([0-5]\d)""")
-        val shortTsRegex = Regex("""(\d{2})([01]\d)([0-3]\d)[-_]([0-2]\d)([0-5]\d)([0-5]\d)""")
-        fullTsRegex.find(base)?.let { m ->
+        FULL_TS_REGEX.find(base)?.let { m ->
             val compact = "${m.groupValues[1]}${m.groupValues[2]}${m.groupValues[3]}${m.groupValues[4]}${m.groupValues[5]}${m.groupValues[6]}"
             parsedTs = tryParseDate(compact, "yyyyMMddHHmmss")
             work = work.replace(m.value, " ")
         }
         if (parsedTs == null) {
-            shortTsRegex.find(base)?.let { m ->
+            SHORT_TS_REGEX.find(base)?.let { m ->
                 val compact = "20${m.groupValues[1]}${m.groupValues[2]}${m.groupValues[3]}${m.groupValues[4]}${m.groupValues[5]}${m.groupValues[6]}"
                 parsedTs = tryParseDate(compact, "yyyyMMddHHmmss")
                 work = work.replace(m.value, " ")
@@ -623,21 +636,19 @@ internal object SystemCallRecordingSync {
         }
 
         // 2) Tách số điện thoại: ưu tiên trong ngoặc "(0938308279)" kiểu Xiaomi MIUI Dialer
-        val parenPhoneRegex = Regex("""\((\+?\d[\d\s\-]{7,15}\d)\)""")
-        val genericPhoneRegex = Regex("""(\+?84\d{8,10}|0\d{8,10}|\d{9,11})""")
-        var phone = parenPhoneRegex.find(work)?.groupValues?.getOrNull(1)
-            ?.replace(Regex("""[^\d+]"""), "") ?: ""
+        var phone = PAREN_PHONE_REGEX.find(work)?.groupValues?.getOrNull(1)
+            ?.replace(NON_PHONE_CHARS_REGEX, "") ?: ""
         if (phone.isBlank()) {
-            phone = genericPhoneRegex.find(work)?.value?.replace(Regex("""[^\d+]"""), "") ?: ""
+            phone = GENERIC_PHONE_REGEX.find(work)?.value?.replace(NON_PHONE_CHARS_REGEX, "") ?: ""
         }
 
         // 3) Lấy phần tên gợi ý nếu có (VD: "Gọi đi@Nguyễn Văn A(0938...)" -> "Nguyễn Văn A")
         var contactHint = work
-            .replace(Regex("""\([^)]*\)"""), "")
+            .replace(PARENS_CONTENT_REGEX, "")
             .substringAfterLast('@')
-            .replace(Regex("""^(call recording|ghi âm cuộc gọi|cuộc gọi|call)[\s_-]*""", RegexOption.IGNORE_CASE), "")
+            .replace(CALL_PREFIX_REGEX, "")
             .trim(' ', '_', '-', '@')
-        if (phone.isNotEmpty() && contactHint.replace(Regex("""\D"""), "") == phone.replace(Regex("""\D"""), "")) {
+        if (phone.isNotEmpty() && contactHint.replace(NON_DIGIT_REGEX, "") == phone.replace(NON_DIGIT_REGEX, "")) {
             contactHint = ""
         }
 

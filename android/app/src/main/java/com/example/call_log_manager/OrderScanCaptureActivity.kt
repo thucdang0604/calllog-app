@@ -1,6 +1,7 @@
 package com.example.call_log_manager
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -15,11 +16,13 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -27,7 +30,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -36,6 +41,8 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.exifinterface.media.ExifInterface
 import com.google.mlkit.vision.barcode.BarcodeScanner
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
@@ -46,6 +53,7 @@ import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class OrderScanCaptureActivity : AppCompatActivity() {
@@ -95,6 +103,8 @@ class OrderScanCaptureActivity : AppCompatActivity() {
     private lateinit var previewFrame: FrameLayout
     private lateinit var previewView: PreviewView
     private lateinit var scanMessageView: TextView
+    private lateinit var closeButton: Button
+    private lateinit var flashButton: ImageButton
     private lateinit var resultPanel: ScrollView
     private lateinit var resultImage: ImageView
     private lateinit var resultStatus: TextView
@@ -103,22 +113,34 @@ class OrderScanCaptureActivity : AppCompatActivity() {
     private lateinit var smsMessageView: TextView
 
     private var cameraProvider: ProcessCameraProvider? = null
+    private var camera: Camera? = null
+    private var isTorchOn = false
     private var imageCapture: ImageCapture? = null
     private var imageAnalysis: ImageAnalysis? = null
     private var previewBitmap: Bitmap? = null
     private var smsStatusPollAttempts = 0
-    private val refreshSmsStatus = object : Runnable {
-        override fun run() {
-            val status = readSmsStatus()
-            resultStatus.text = status.second
-            if (status.first != "sending") return
+    private val refreshSmsStatus = Runnable { pollSmsStatusOnce() }
 
-            smsStatusPollAttempts++
-            if (smsStatusPollAttempts < 30) {
-                statusHandler.postDelayed(this, 1000)
-            } else {
-                resultStatus.text = "Chưa nhận được kết quả gửi SMS. Hãy kiểm tra tin nhắn trên máy."
+    private fun pollSmsStatusOnce() {
+        if (isFinishing || isDestroyed) return
+        val appContext = applicationContext
+        try {
+            cameraExecutor.execute {
+                val status = readSmsStatus(appContext)
+                statusHandler.post {
+                    if (isFinishing || isDestroyed || resultPanel.visibility != View.VISIBLE) return@post
+                    resultStatus.text = status.second
+                    if (status.first != "sending") return@post
+
+                    smsStatusPollAttempts++
+                    if (smsStatusPollAttempts < 30) {
+                        statusHandler.postDelayed(refreshSmsStatus, 1000)
+                    } else {
+                        resultStatus.text = "Chưa nhận được kết quả gửi SMS. Hãy kiểm tra tin nhắn trên máy."
+                    }
+                }
             }
+        } catch (_: RejectedExecutionException) {
         }
     }
 
@@ -148,6 +170,13 @@ class OrderScanCaptureActivity : AppCompatActivity() {
         previewFrame = FrameLayout(this)
         previewView = PreviewView(this).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
+            setOnTouchListener { view, event ->
+                if (event.action == MotionEvent.ACTION_UP) {
+                    focusAt(event.x, event.y)
+                    view.performClick()
+                }
+                true
+            }
         }
         previewFrame.addView(
             previewView,
@@ -157,23 +186,71 @@ class OrderScanCaptureActivity : AppCompatActivity() {
             )
         )
 
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(28), dp(16), dp(10))
+        }
+
+        flashButton = ImageButton(this).apply {
+            setBackgroundResource(R.drawable.camera_control_btn_bg)
+            setImageResource(R.drawable.ic_camera_flash_off)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            contentDescription = "Bật/tắt đèn Flash"
+            setOnClickListener { toggleFlash() }
+        }
+        topBar.addView(flashButton, LinearLayout.LayoutParams(dp(44), dp(44)))
+
         val instruction = TextView(this).apply {
-            text = "Quét QR hoặc mã vạch trên đơn hàng"
+            text = "Quét QR / mã vạch đơn"
             setTextColor(Color.WHITE)
-            textSize = 17f
+            textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setPadding(dp(18), dp(12), dp(18), dp(12))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             background = roundedBackground(Color.argb(190, 0, 0, 0), 12)
         }
-        val instructionParams = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP
-        ).apply {
-            setMargins(dp(18), dp(34), dp(18), 0)
+        topBar.addView(
+            instruction,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(8), 0, dp(8), 0)
+            }
+        )
+
+        closeButton = Button(this).apply {
+            text = if (intent.getBooleanExtra(EXTRA_RETURN_TO_CHAT, false)) "Bỏ qua" else "Đóng"
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            isAllCaps = false
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = roundedBackground(Color.argb(200, 38, 50, 56), 12)
+            setOnClickListener {
+                if (intent.getBooleanExtra(EXTRA_RETURN_TO_CHAT, false)) {
+                    finishZaloFlow(null)
+                } else {
+                    finish()
+                }
+            }
         }
-        previewFrame.addView(instruction, instructionParams)
+        topBar.addView(
+            closeButton,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44))
+        )
+
+        previewFrame.addView(
+            topBar,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP
+            )
+        )
 
         val scanGuide = View(this).apply {
             background = GradientDrawable().apply {
@@ -195,30 +272,33 @@ class OrderScanCaptureActivity : AppCompatActivity() {
             setPadding(dp(16), dp(10), dp(16), dp(10))
             background = roundedBackground(Color.argb(190, 0, 0, 0), 10)
         }
-        previewFrame.addView(
-            scanMessageView,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM
-            ).apply { setMargins(dp(22), 0, dp(22), dp(34)) }
-        )
+        val scanMessageParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM
+        ).apply { setMargins(dp(22), 0, dp(22), dp(34)) }
+        previewFrame.addView(scanMessageView, scanMessageParams)
 
-        val closeButton = Button(this).apply {
-            text = if (intent.getBooleanExtra(EXTRA_RETURN_TO_CHAT, false)) "Bỏ qua" else "Đóng"
-            setOnClickListener {
-                if (intent.getBooleanExtra(EXTRA_RETURN_TO_CHAT, false)) {
-                    finishZaloFlow(null)
-                } else {
-                    finish()
-                }
-            }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            topBar.setPadding(
+                dp(16) + insets.left,
+                maxOf(dp(28), insets.top + dp(10)),
+                dp(16) + insets.right,
+                dp(10)
+            )
+            scanMessageParams.bottomMargin = dp(24) + insets.bottom
+            scanMessageView.layoutParams = scanMessageParams
+            resultPanel.setPadding(
+                insets.left,
+                insets.top,
+                insets.right,
+                insets.bottom
+            )
+            windowInsets
         }
-        previewFrame.addView(
-            closeButton,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48), Gravity.TOP or Gravity.END)
-                .apply { setMargins(0, dp(78), dp(18), 0) }
-        )
 
         resultPanel = ScrollView(this).apply {
             visibility = View.GONE
@@ -338,19 +418,53 @@ class OrderScanCaptureActivity : AppCompatActivity() {
                 imageCapture = capture
                 imageAnalysis = analysis
                 provider.unbindAll()
-                provider.bindToLifecycle(
+                camera = provider.bindToLifecycle(
                     this,
                     CameraSelector.DEFAULT_BACK_CAMERA,
                     preview,
                     capture,
                     analysis
                 )
+                isTorchOn = false
+                flashButton.setImageResource(R.drawable.ic_camera_flash_off)
+                previewView.post {
+                    if (previewView.width > 0 && previewView.height > 0) {
+                        focusAt(previewView.width / 2f, previewView.height / 2f)
+                    }
+                }
             } catch (error: Exception) {
                 Log.e(TAG, "Không thể mở camera quét mã", error)
                 Toast.makeText(this, "Không thể khởi tạo camera", Toast.LENGTH_LONG).show()
                 finish()
             }
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun toggleFlash() {
+        val cam = camera ?: return
+        if (!cam.cameraInfo.hasFlashUnit()) {
+            Toast.makeText(this, "Thiết bị không có đèn Flash", Toast.LENGTH_SHORT).show()
+            return
+        }
+        isTorchOn = !isTorchOn
+        cam.cameraControl.enableTorch(isTorchOn)
+        flashButton.setImageResource(
+            if (isTorchOn) R.drawable.ic_camera_flash_on else R.drawable.ic_camera_flash_off
+        )
+    }
+
+    private fun focusAt(x: Float, y: Float) {
+        val cam = camera ?: return
+        try {
+            val point = previewView.meteringPointFactory.createPoint(x, y)
+            val action = FocusMeteringAction.Builder(
+                point,
+                FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+            )
+                .setAutoCancelDuration(2, TimeUnit.SECONDS)
+                .build()
+            cam.cameraControl.startFocusAndMetering(action)
+        } catch (_: Exception) {}
     }
 
     private fun analyzeFrame(imageProxy: androidx.camera.core.ImageProxy) {
@@ -565,6 +679,9 @@ class OrderScanCaptureActivity : AppCompatActivity() {
     private fun showCapturedResult(imageFile: File, orderCode: String) {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         cameraProvider?.unbindAll()
+        camera = null
+        isTorchOn = false
+        flashButton.setImageResource(R.drawable.ic_camera_flash_off)
         imageCapture = null
         imageAnalysis = null
         previewFrame.visibility = View.GONE
@@ -593,9 +710,8 @@ class OrderScanCaptureActivity : AppCompatActivity() {
         }
         statusHandler.removeCallbacks(refreshSmsStatus)
         smsStatusPollAttempts = 0
-        val status = readSmsStatus()
-        resultStatus.text = status.second
-        if (status.first == "sending") statusHandler.postDelayed(refreshSmsStatus, 1000)
+        resultStatus.text = "Đang kiểm tra trạng thái tin nhắn..."
+        pollSmsStatusOnce()
         orderCodeView.text = "Mã đơn: $orderCode"
         val lastFour = phone.filter { it.isDigit() }.takeLast(4)
         phoneView.text = "4 số cuối SĐT: ${if (lastFour.isEmpty()) "----" else lastFour}"
@@ -604,26 +720,32 @@ class OrderScanCaptureActivity : AppCompatActivity() {
 
     private fun finishZaloFlow(orderCode: String?) {
         if (!zaloFlowFinished.compareAndSet(false, true)) return
+        imageAnalysis?.clearAnalyzer()
+        scanMessageView.text = "Đang chuẩn bị ảnh QR Zalo..."
+        closeButton.isEnabled = false
+        closeButton.alpha = 0.6f
+        flashButton.isEnabled = false
+        val appContext = applicationContext
+        val fallbackQrPath = intent.getStringExtra(EXTRA_QR_IMAGE_PATH).orEmpty()
         Thread {
             val qrImagePath = try {
-                PaymentQrShareManager.awaitZaloQrImage(this, sessionId, 11_000L)
+                PaymentQrShareManager.awaitZaloQrImage(appContext, sessionId, 11_000L)
             } catch (error: Exception) {
                 Log.w(TAG, "Could not read the prepared Zalo QR", error)
-                intent.getStringExtra(EXTRA_QR_IMAGE_PATH).orEmpty()
+                fallbackQrPath
             }
             runOnUiThread { completeZaloFlow(orderCode, qrImagePath) }
         }.start()
     }
 
     private fun completeZaloFlow(orderCode: String?, qrImagePath: String) {
+        if (isFinishing || isDestroyed) return
+        val appContext = applicationContext
         val hasQrImage = qrImagePath.isNotBlank()
         var qrCopied = false
         try {
-            if (qrImagePath.isNotBlank()) {
-                PaymentQrShareManager.copyTransferCardToZaloClipboard(this, qrImagePath)
-                PaymentTrackingStore.setZaloDeliveryStatus(this, sessionId, "draft_ready")
-                PaymentTrackingEventBus.notifyRecordsChanged()
-                FloatingWindowService.refreshPaymentQueueIfVisible()
+            if (hasQrImage) {
+                PaymentQrShareManager.copyTransferCardToZaloClipboard(appContext, qrImagePath)
                 qrCopied = true
             }
         } catch (error: Exception) {
@@ -639,16 +761,27 @@ class OrderScanCaptureActivity : AppCompatActivity() {
             else -> "$scanResult Không có ảnh QR sẵn sàng để sao chép; đang mở Zalo theo số khách."
         }
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        var chatOpened = false
         try {
             openZaloChatByPhone()
-            if (!qrCopied) {
-                PaymentTrackingStore.setZaloDeliveryStatus(this, sessionId, "chat_opened")
-                PaymentTrackingEventBus.notifyRecordsChanged()
-                FloatingWindowService.refreshPaymentQueueIfVisible()
-            }
+            chatOpened = true
         } catch (error: Exception) {
             Log.e(TAG, "Không mở được chat Zalo theo số khách sau khi quét", error)
             Toast.makeText(this, "Đã lưu đơn nhưng không mở được Zalo theo số khách.", Toast.LENGTH_LONG).show()
+        }
+        val statusToSave = when {
+            qrCopied -> "draft_ready"
+            chatOpened -> "chat_opened"
+            else -> null
+        }
+        if (statusToSave != null) {
+            val targetSessionId = sessionId
+            Thread {
+                if (PaymentTrackingStore.setZaloDeliveryStatus(appContext, targetSessionId, statusToSave)) {
+                    PaymentTrackingEventBus.notifyRecordsChanged()
+                    FloatingWindowService.refreshPaymentQueueIfVisible()
+                }
+            }.start()
         }
         finish()
     }
@@ -719,8 +852,8 @@ class OrderScanCaptureActivity : AppCompatActivity() {
         }
     }
 
-    private fun readSmsStatus(): Pair<String, String> {
-        val record = PaymentTrackingStore.findRecord(this, sessionId)
+    private fun readSmsStatus(appContext: Context): Pair<String, String> {
+        val record = PaymentTrackingStore.findRecord(appContext, sessionId)
         if (record?.optString("channel") == "zalo") {
             val deliveryStatus = record.optString("deliveryStatus")
             val message = if (deliveryStatus == "sent_confirmed") {
@@ -762,6 +895,7 @@ class OrderScanCaptureActivity : AppCompatActivity() {
     override fun onDestroy() {
         statusHandler.removeCallbacks(refreshSmsStatus)
         cameraProvider?.unbindAll()
+        camera = null
         if (barcodeScannerDelegate.isInitialized()) barcodeScanner.close()
         previewBitmap?.recycle()
         previewBitmap = null

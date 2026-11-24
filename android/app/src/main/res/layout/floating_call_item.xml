@@ -17,7 +17,7 @@
         android:ellipsize="end"
         android:singleLine="true"
         android:textColor="#FFFFFFFF"
-        android:textSize="10sp"
+        android:textSize="12sp"
         android:textStyle="bold" />
 
     <TextView

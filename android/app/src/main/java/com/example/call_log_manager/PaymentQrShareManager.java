@@ -35,6 +35,7 @@ final class PaymentQrShareManager {
     private static final String PREFS = "payment_account";
     private static final ConcurrentHashMap<String, CountDownLatch> QR_PREPARATIONS = new ConcurrentHashMap<>();
     private static final String ZALO_PACKAGE = "com.zing.zalo";
+    private static final long MAX_QR_IMAGE_BYTES = 5L * 1024 * 1024;
 
     private PaymentQrShareManager() {}
 
@@ -342,7 +343,11 @@ final class PaymentQrShareManager {
     private static void downloadImage(String imageUrl, File destination) throws Exception {
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) new URL(imageUrl).openConnection();
+            URL url = new URL(imageUrl);
+            if (!"https".equalsIgnoreCase(url.getProtocol())) {
+                throw new SecurityException("Liên kết tải ảnh QR bắt buộc dùng HTTPS.");
+            }
+            connection = (HttpURLConnection) url.openConnection();
             connection.setConnectTimeout(4_000);
             connection.setReadTimeout(6_000);
             connection.setRequestMethod("GET");
@@ -353,11 +358,22 @@ final class PaymentQrShareManager {
                 || !contentType.toLowerCase(java.util.Locale.ROOT).startsWith("image/")) {
                 throw new IllegalStateException("Không tải được ảnh mã QR.");
             }
+            long contentLength = connection.getContentLengthLong();
+            if (contentLength > MAX_QR_IMAGE_BYTES) {
+                throw new IllegalStateException("Ảnh QR vượt quá giới hạn 5 MiB.");
+            }
             try (InputStream input = connection.getInputStream();
                  FileOutputStream output = new FileOutputStream(destination)) {
                 byte[] buffer = new byte[8192];
+                long totalBytes = 0L;
                 int count;
-                while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+                while ((count = input.read(buffer)) != -1) {
+                    totalBytes += count;
+                    if (totalBytes > MAX_QR_IMAGE_BYTES) {
+                        throw new IllegalStateException("Ảnh QR vượt quá giới hạn 5 MiB.");
+                    }
+                    output.write(buffer, 0, count);
+                }
             }
             if (destination.length() == 0) throw new IllegalStateException("Ảnh QR tải về bị trống.");
         } catch (Exception error) {

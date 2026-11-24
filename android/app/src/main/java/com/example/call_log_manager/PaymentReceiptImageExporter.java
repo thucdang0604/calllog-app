@@ -17,9 +17,21 @@ final class PaymentReceiptImageExporter {
     private PaymentReceiptImageExporter() {}
 
     static Uri save(Context context, String sourcePath, String orderCode) throws Exception {
-        File source = new File(sourcePath == null ? "" : sourcePath);
-        if (!source.isFile()) {
+        if (sourcePath == null || sourcePath.trim().isEmpty()) {
             throw new IllegalArgumentException("Ảnh đơn hàng không còn trên thiết bị");
+        }
+        File source = new File(sourcePath).getCanonicalFile();
+        File receiptsDir = new File(context.getFilesDir(), "payment_receipts").getCanonicalFile();
+        File qrDir = new File(context.getCacheDir(), "payment_qr").getCanonicalFile();
+        boolean inAllowedDir = source.getPath().startsWith(receiptsDir.getPath() + File.separator)
+            || source.getPath().startsWith(qrDir.getPath() + File.separator);
+        String lowerName = source.getName().toLowerCase(java.util.Locale.ROOT);
+        boolean validImageExt = lowerName.endsWith(".jpg")
+            || lowerName.endsWith(".jpeg")
+            || lowerName.endsWith(".png")
+            || lowerName.endsWith(".webp");
+        if (!inAllowedDir || !validImageExt || !source.isFile()) {
+            throw new IllegalArgumentException("Ảnh đơn hàng không hợp lệ hoặc không còn trên thiết bị");
         }
 
         String safeOrderCode = orderCode == null ? "" : orderCode.replaceAll("[^A-Za-z0-9_-]", "_");
