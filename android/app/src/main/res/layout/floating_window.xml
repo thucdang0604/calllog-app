@@ -157,6 +157,21 @@
         android:orientation="vertical"
         android:visibility="gone">
 
+        <TextView
+            android:id="@+id/sms_template_warning"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="4dp"
+            android:background="#33FFB300"
+            android:paddingStart="6dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="4dp"
+            android:text="⚠ Chưa cài mẫu SMS tài khoản ngân hàng. Bấm để nhập trong app (đơn 0đ vẫn gửi được)."
+            android:textColor="#FFFFE082"
+            android:textSize="11sp"
+            android:visibility="gone" />
+
         <!-- Dòng nút chọn mẫu ghi chú nhanh (tối đa 6 nút) -->
         <HorizontalScrollView
             android:id="@+id/sms_quick_notes_scroll"

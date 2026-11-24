@@ -119,6 +119,7 @@ public class FloatingWindowService extends Service {
     private TextView paymentReceivedTab;
     private TextView panelResizeHandle;
     private LinearLayout smsInputContainer;
+    private TextView smsTemplateWarning;
     private LinearLayout smsQuickNotesContainer;
     private int selectedQuickNoteIndex = -1;
 
@@ -883,6 +884,7 @@ public class FloatingWindowService extends Service {
         paymentReceivedTab = null;
         panelResizeHandle = null;
         smsInputContainer = null;
+        smsTemplateWarning = null;
         smsQuickNotesContainer = null;
         amountInput = null;
         sendSmsButton = null;
@@ -958,6 +960,13 @@ public class FloatingWindowService extends Service {
 
         // SMS controls
         smsInputContainer = floatingView.findViewById(R.id.sms_input_container);
+        smsTemplateWarning = floatingView.findViewById(R.id.sms_template_warning);
+        if (smsTemplateWarning != null) {
+            smsTemplateWarning.setOnClickListener(v -> {
+                hideSmsInput();
+                openMainApp();
+            });
+        }
         smsQuickNotesContainer = floatingView.findViewById(R.id.sms_quick_notes_container);
         amountInput = floatingView.findViewById(R.id.amount_input);
         TextView clearAmountButton = floatingView.findViewById(R.id.clear_amount_button);
@@ -1621,6 +1630,24 @@ public class FloatingWindowService extends Service {
 
     // ============== SMS Logic ==============
 
+    private String getSavedSmsTemplate() {
+        String template = getPrefs().getString("sms_template", "");
+        return template != null ? template.trim() : "";
+    }
+
+    private void openMainApp() {
+        try {
+            Intent launchIntent = getPackageManager().getLaunchIntentForPackage(getPackageName());
+            if (launchIntent == null) {
+                launchIntent = new Intent(this, MainActivity.class);
+            }
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(launchIntent);
+        } catch (Exception e) {
+            Log.e(TAG, "Không thể mở ứng dụng chính để cấu hình mẫu SMS", e);
+        }
+    }
+
     private void showSmsInput(int callIndex) {
         performHapticFeedback();
         if (callIndex < 0 || callIndex >= currentCallHolders.size()) {
@@ -1635,6 +1662,12 @@ public class FloatingWindowService extends Service {
         if (targetPhone == null || targetPhone.isEmpty()) {
             Toast.makeText(this, "Không có số điện thoại", Toast.LENGTH_SHORT).show();
             return;
+        }
+
+        if (smsTemplateWarning != null) {
+            smsTemplateWarning.setVisibility(
+                getSavedSmsTemplate().isEmpty() ? View.VISIBLE : View.GONE
+            );
         }
 
         if (smsInputContainer != null) {
@@ -1858,9 +1891,11 @@ public class FloatingWindowService extends Service {
             Toast.makeText(this, "Số tiền không hợp lệ", Toast.LENGTH_SHORT).show();
             return;
         }
+        if ("0".equals(amount)) {
+            isZeroOrder = true;
+        }
 
-        String template = getPrefs().getString("sms_template", "19034108972011 techcombank Dang Tri Thuc. ");
-        String baseTemplate = template != null ? template.trim() : "";
+        String baseTemplate = getSavedSmsTemplate();
 
         String message;
         if (isZeroOrder) {
@@ -1872,15 +1907,21 @@ public class FloatingWindowService extends Service {
                 message = base0;
             }
         } else {
+            if (baseTemplate.isEmpty()) {
+                Toast.makeText(
+                    this,
+                    "Chưa cài mẫu SMS tài khoản ngân hàng. Vui lòng nhập mẫu SMS trong ứng dụng trước khi gửi nhanh!",
+                    Toast.LENGTH_LONG
+                ).show();
+                hideSmsInput();
+                openMainApp();
+                return;
+            }
             String baseAmount = amount + " VND";
             if (!selectedNote.isEmpty()) {
-                message = baseTemplate.isEmpty()
-                    ? (baseAmount + " - " + selectedNote)
-                    : (baseTemplate + " " + baseAmount + " - " + selectedNote);
+                message = baseTemplate + " " + baseAmount + " - " + selectedNote;
             } else {
-                message = baseTemplate.isEmpty()
-                    ? baseAmount
-                    : (baseTemplate + " " + baseAmount);
+                message = baseTemplate + " " + baseAmount;
             }
         }
 

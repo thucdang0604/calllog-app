@@ -619,8 +619,8 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
 
     private void getSmsTemplate(Result result) {
         android.content.SharedPreferences prefs = context.getSharedPreferences("floating_window_state", Context.MODE_PRIVATE);
-        String template = prefs.getString("sms_template", "19034108972011 techcombank Dang Tri Thuc. ");
-        result.success(template);
+        String template = prefs.getString("sms_template", "");
+        result.success(template != null ? template : "");
     }
 
     private void saveSmsTemplate(MethodCall call, Result result) {
