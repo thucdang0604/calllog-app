@@ -19,6 +19,7 @@ import android.os.Bundle;
 import android.provider.Settings;
 import android.provider.Telephony;
 import android.telephony.SmsManager;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.util.Log;
 import android.util.TypedValue;
@@ -33,6 +34,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
+import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
  * Handles SENDTO / VIEW / SEND intents when CallLog is set as default SMS app.
@@ -47,6 +50,9 @@ public final class SmsSendToActivity extends Activity {
     private static final String KEY_PREVIOUS_SMS_PACKAGE = "previous_sms_package";
     private static final String KEY_RESTORE_REQUIRED = "restore_required";
     private static final int REQUEST_SMS_ROLE = 9021;
+    private static final int MAX_PHONE_LENGTH = 24;
+    private static final int MAX_MESSAGE_LENGTH = 1000;
+    private static final Pattern DISALLOWED_PHONE_CHARS = Pattern.compile("[^0-9+()\\-\\s.*#]");
 
     private String pendingPhone = "";
     private String pendingMessage = "";
@@ -63,9 +69,10 @@ public final class SmsSendToActivity extends Activity {
 
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         boolean autoFake = prefs.getBoolean(KEY_AUTO_FAKE_INTENT, false);
+        boolean untrustedWebIntent = isUntrustedWebIntent(getIntent());
 
-        // Auto-fake is only permitted if feature is available (active license or remaining trial)
-        if (autoFake && isAvailable && !phone.isEmpty() && !message.isEmpty() && isDefaultSmsApp()) {
+        // Auto-fake is only permitted for trusted native app intents (never BROWSABLE / HTTP referrer)
+        if (autoFake && !untrustedWebIntent && isAvailable && !phone.isEmpty() && !message.isEmpty() && isDefaultSmsApp()) {
             requestFakeSms(phone, message, success -> {
                 if (success) finishTemporarySmsRole();
                 else if (!isFinishing()) showActionDialog(phone, message);
@@ -80,6 +87,45 @@ public final class SmsSendToActivity extends Activity {
         }
 
         showActionDialog(phone, message);
+    }
+
+    private boolean isUntrustedWebIntent(Intent intent) {
+        if (intent == null) return false;
+        if (intent.hasCategory(Intent.CATEGORY_BROWSABLE)) return true;
+        if (hasHttpScheme(getReferrer())) return true;
+        Bundle extras = intent.getExtras();
+        if (extras != null) {
+            Object rawReferrer = extras.get(Intent.EXTRA_REFERRER);
+            if (rawReferrer instanceof Uri && hasHttpScheme((Uri) rawReferrer)) return true;
+            if (rawReferrer instanceof String && hasHttpScheme(Uri.parse((String) rawReferrer))) return true;
+        }
+        String referrerName = intent.getStringExtra(Intent.EXTRA_REFERRER_NAME);
+        if (referrerName != null && hasHttpScheme(Uri.parse(referrerName))) return true;
+        return false;
+    }
+
+    private boolean hasHttpScheme(Uri uri) {
+        if (uri == null || uri.getScheme() == null) return false;
+        String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
+        return "http".equals(scheme) || "https".equals(scheme);
+    }
+
+    private String sanitizePhone(String rawPhone) {
+        if (rawPhone == null) return "";
+        String cleaned = DISALLOWED_PHONE_CHARS.matcher(rawPhone).replaceAll("").trim();
+        if (cleaned.length() > MAX_PHONE_LENGTH) {
+            cleaned = cleaned.substring(0, MAX_PHONE_LENGTH).trim();
+        }
+        return cleaned;
+    }
+
+    private String sanitizeMessage(String rawMessage) {
+        if (rawMessage == null) return "";
+        String cleaned = rawMessage.trim();
+        if (cleaned.length() > MAX_MESSAGE_LENGTH) {
+            cleaned = cleaned.substring(0, MAX_MESSAGE_LENGTH);
+        }
+        return cleaned;
     }
 
     private String extractPhone(Intent intent) {
@@ -115,7 +161,7 @@ public final class SmsSendToActivity extends Activity {
                 phone = phone.split(",")[0].trim();
             }
         }
-        return (phone != null) ? phone : "";
+        return sanitizePhone(phone);
     }
 
     private String extractMessage(Intent intent) {
@@ -137,7 +183,7 @@ public final class SmsSendToActivity extends Activity {
                 if (qb != null) message = qb;
             } catch (Exception ignored) {}
         }
-        return (message != null) ? message.trim() : "";
+        return sanitizeMessage(message);
     }
 
     private boolean isDefaultSmsApp() {
@@ -287,6 +333,44 @@ public final class SmsSendToActivity extends Activity {
         }
     }
 
+    private void confirmAndSendRealSms(String rawPhone, String rawMessage, Runnable onSent) {
+        final String phone = sanitizePhone(rawPhone);
+        final String message = sanitizeMessage(rawMessage);
+        if (phone.isEmpty() || message.isEmpty()) {
+            Toast.makeText(this, "⚠️ Số nhận hoặc nội dung tin nhắn trống", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int partCount = 1;
+        try {
+            SmsManager smsManager = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                ? getSystemService(SmsManager.class)
+                : SmsManager.getDefault();
+            if (smsManager != null) {
+                ArrayList<String> parts = smsManager.divideMessage(message);
+                if (parts != null && parts.size() > 1) {
+                    partCount = parts.size();
+                }
+            }
+        } catch (Exception ignored) {}
+
+        if (partCount >= 2) {
+            new AlertDialog.Builder(this)
+                .setTitle("⚠️ Cảnh báo cước " + partCount + " SMS")
+                .setMessage("Tin nhắn dài (" + message.length() + " ký tự) sẽ bị nhà mạng tính cước "
+                    + partCount + " tin SMS viễn thông.\n\nNgười nhận: " + phone
+                    + "\n\nBạn có muốn gửi thật qua SIM không?")
+                .setPositiveButton("Gửi (" + partCount + " tin)", (d, w) -> {
+                    if (sendRealSms(phone, message)) {
+                        onSent.run();
+                    }
+                })
+                .setNegativeButton("Hủy", (d, w) -> d.dismiss())
+                .show();
+        } else if (sendRealSms(phone, message)) {
+            onSent.run();
+        }
+    }
+
     private boolean sendRealSms(String phone, String message) {
         if (phone == null || phone.isEmpty() || message == null || message.isEmpty()) {
             Toast.makeText(this, "⚠️ Số nhận hoặc nội dung tin nhắn trống", Toast.LENGTH_SHORT).show();
@@ -379,6 +463,7 @@ public final class SmsSendToActivity extends Activity {
         EditText etPhone = new EditText(this);
         etPhone.setText(initialPhone);
         etPhone.setInputType(InputType.TYPE_CLASS_PHONE);
+        etPhone.setFilters(new InputFilter[] { new InputFilter.LengthFilter(MAX_PHONE_LENGTH) });
         etPhone.setBackgroundColor(Color.parseColor("#F3F4F6"));
         etPhone.setPadding(dp(10), dp(8), dp(10), dp(8));
         etPhone.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
@@ -395,6 +480,7 @@ public final class SmsSendToActivity extends Activity {
         EditText etMessage = new EditText(this);
         etMessage.setText(initialMessage);
         etMessage.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        etMessage.setFilters(new InputFilter[] { new InputFilter.LengthFilter(MAX_MESSAGE_LENGTH) });
         etMessage.setMinLines(3);
         etMessage.setMaxLines(6);
         etMessage.setGravity(Gravity.TOP | Gravity.START);
@@ -472,8 +558,8 @@ public final class SmsSendToActivity extends Activity {
             .create();
 
         btnFake.setOnClickListener(v -> {
-            String pStr = etPhone.getText().toString().trim();
-            String mStr = etMessage.getText().toString().trim();
+            String pStr = sanitizePhone(etPhone.getText().toString());
+            String mStr = sanitizeMessage(etMessage.getText().toString());
             prefs.edit().putBoolean(KEY_AUTO_FAKE_INTENT, cbAuto.isChecked()).apply();
 
             if (!LicenseManager.isSmsFeatureAvailable(this)) {
@@ -499,12 +585,12 @@ public final class SmsSendToActivity extends Activity {
         });
 
         btnReal.setOnClickListener(v -> {
-            String pStr = etPhone.getText().toString().trim();
-            String mStr = etMessage.getText().toString().trim();
-            if (sendRealSms(pStr, mStr)) {
+            String pStr = etPhone.getText().toString();
+            String mStr = etMessage.getText().toString();
+            confirmAndSendRealSms(pStr, mStr, () -> {
                 dialog.dismiss();
                 finishTemporarySmsRole();
-            }
+            });
         });
 
         btnDefault.setOnClickListener(v -> {
@@ -590,8 +676,9 @@ public final class SmsSendToActivity extends Activity {
         layout.addView(btnOpenApp);
 
         // Emergency fallback: Send real SMS via carrier SIM so driver isn't blocked
+        Button btnEmergencyReal = null;
         if (fallbackPhone != null && !fallbackPhone.isEmpty() && fallbackMessage != null && !fallbackMessage.isEmpty()) {
-            Button btnEmergencyReal = new Button(this);
+            btnEmergencyReal = new Button(this);
             btnEmergencyReal.setText("📤 Gửi tạm tin thật qua SIM (Không tạo SMS ảo)");
             btnEmergencyReal.setBackgroundColor(Color.parseColor("#2563EB"));
             btnEmergencyReal.setTextColor(Color.WHITE);
@@ -600,19 +687,26 @@ public final class SmsSendToActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
             lpEm.setMargins(0, 0, 0, dp(6));
             btnEmergencyReal.setLayoutParams(lpEm);
-            btnEmergencyReal.setOnClickListener(v -> {
-                sendRealSms(fallbackPhone, fallbackMessage);
-                finishTemporarySmsRole();
-            });
             layout.addView(btnEmergencyReal);
         }
 
-        new AlertDialog.Builder(this)
+        AlertDialog upgradeDialog = new AlertDialog.Builder(this)
             .setTitle("Bản Quyền Tính Năng SMS Ảo")
             .setView(scrollView)
             .setNegativeButton("Đóng", (d, w) -> finishTemporarySmsRole())
             .setOnCancelListener(d -> finishTemporarySmsRole())
-            .show();
+            .create();
+
+        if (btnEmergencyReal != null) {
+            btnEmergencyReal.setOnClickListener(v -> {
+                confirmAndSendRealSms(fallbackPhone, fallbackMessage, () -> {
+                    upgradeDialog.dismiss();
+                    finishTemporarySmsRole();
+                });
+            });
+        }
+
+        upgradeDialog.show();
     }
 
     private void copyToClipboard(String text, String toastMsg) {

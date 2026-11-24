@@ -13,12 +13,21 @@ android/app/build/
 android/key.properties
 android/app/*.jks
 android/app/*.keystore
+*.jks
+*.keystore
+*.p12
+*private*.pem
 
-# IDE and OS files
+# IDE, OS, and debug log files
 .idea/
 .vscode/
 .DS_Store
 Thumbs.db
+*debug.log
+
+# Unencrypted local backup archives and environment files
+*.zip
+.env*
 
 # Do not commit APKs. Distributable APKs are attached to GitHub Releases.
 *.apk

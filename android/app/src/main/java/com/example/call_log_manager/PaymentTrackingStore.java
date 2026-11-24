@@ -13,6 +13,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 final class PaymentTrackingStore {
     private static final String PREFS_NAME = "payment_tracking";
@@ -20,13 +21,16 @@ final class PaymentTrackingStore {
     private static final String KEY_MIGRATED = "records_migrated_to_sqlite";
     private static final String DATABASE_NAME = "payment_tracking.db";
     private static final String TABLE = "records";
+    private static final Pattern NON_DIGITS_PATTERN = Pattern.compile("\\D");
     private static DatabaseHelper helper;
+    private static volatile boolean isMigrated = false;
 
     private PaymentTrackingStore() {}
 
     private static final class DatabaseHelper extends SQLiteOpenHelper {
         DatabaseHelper(Context context) {
             super(context, DATABASE_NAME, null, 1);
+            setWriteAheadLoggingEnabled(true);
         }
 
         @Override
@@ -51,26 +55,29 @@ final class PaymentTrackingStore {
     private static SQLiteDatabase database(Context context) {
         if (helper == null) helper = new DatabaseHelper(context.getApplicationContext());
         SQLiteDatabase db = helper.getWritableDatabase();
-        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        if (!prefs.getBoolean(KEY_MIGRATED, false)) {
-            String legacyJson = prefs.getString(KEY_RECORDS, "[]");
-            db.beginTransaction();
-            try {
-                JSONArray legacyRecords = new JSONArray(legacyJson);
-                for (int index = 0; index < legacyRecords.length(); index++) {
-                    JSONObject record = legacyRecords.optJSONObject(index);
-                    if (record != null && !record.optString("id").isEmpty()) {
-                        putRecord(db, record, true);
+        if (!isMigrated) {
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            if (!prefs.getBoolean(KEY_MIGRATED, false)) {
+                String legacyJson = prefs.getString(KEY_RECORDS, "[]");
+                db.beginTransaction();
+                try {
+                    JSONArray legacyRecords = new JSONArray(legacyJson);
+                    for (int index = 0; index < legacyRecords.length(); index++) {
+                        JSONObject record = legacyRecords.optJSONObject(index);
+                        if (record != null && !record.optString("id").isEmpty()) {
+                            putRecord(db, record, true);
+                        }
                     }
+                    db.setTransactionSuccessful();
+                } catch (JSONException | RuntimeException error) {
+                    android.util.Log.e("PaymentTrackingStore", "Could not migrate payment history", error);
+                    return db;
+                } finally {
+                    db.endTransaction();
                 }
-                db.setTransactionSuccessful();
-            } catch (JSONException | RuntimeException error) {
-                android.util.Log.e("PaymentTrackingStore", "Could not migrate payment history", error);
-                return db;
-            } finally {
-                db.endTransaction();
+                prefs.edit().remove(KEY_RECORDS).putBoolean(KEY_MIGRATED, true).commit();
             }
-            prefs.edit().remove(KEY_RECORDS).putBoolean(KEY_MIGRATED, true).commit();
+            isMigrated = true;
         }
         return db;
     }
@@ -319,52 +326,58 @@ final class PaymentTrackingStore {
         });
     }
 
-    static synchronized int clearReceived(Context context) {
-        SQLiteDatabase db = database(context);
+    static int clearReceived(Context context) {
         java.util.ArrayList<String> paths = new java.util.ArrayList<>();
         int removed = 0;
-        try (Cursor cursor = db.query(TABLE, new String[] {"record_json"}, "status=?",
-            new String[] {"received"}, null, null, null)) {
-            while (cursor.moveToNext()) {
-                JSONObject record = new JSONObject(cursor.getString(0));
-                addPath(paths, record.optString("imagePath", ""));
-                addPath(paths, record.optString("qrImagePath", ""));
-                removed++;
-            }
-        } catch (JSONException ignored) {}
-        if (removed == 0) return 0;
-        db.delete(TABLE, "status=?", new String[] {"received"});
+        synchronized (PaymentTrackingStore.class) {
+            SQLiteDatabase db = database(context);
+            try (Cursor cursor = db.query(TABLE, new String[] {"record_json"}, "status=?",
+                new String[] {"received"}, null, null, null)) {
+                while (cursor.moveToNext()) {
+                    JSONObject record = new JSONObject(cursor.getString(0));
+                    addPath(paths, record.optString("imagePath", ""));
+                    addPath(paths, record.optString("qrImagePath", ""));
+                    removed++;
+                }
+            } catch (JSONException ignored) {}
+            if (removed == 0) return 0;
+            db.delete(TABLE, "status=?", new String[] {"received"});
+        }
         deleteFiles(paths);
         return removed;
     }
 
-    static synchronized int clearDone(Context context) {
-        SQLiteDatabase db = database(context);
+    static int clearDone(Context context) {
         java.util.ArrayList<String> paths = new java.util.ArrayList<>();
         int removed = 0;
-        try (Cursor cursor = db.query(TABLE, new String[] {"record_json"}, "status=?",
-            new String[] {"done"}, null, null, null)) {
-            while (cursor.moveToNext()) {
-                JSONObject record = new JSONObject(cursor.getString(0));
-                addPath(paths, record.optString("imagePath", ""));
-                addPath(paths, record.optString("qrImagePath", ""));
-                removed++;
-            }
-        } catch (JSONException ignored) {}
-        if (removed == 0) return 0;
-        db.delete(TABLE, "status=?", new String[] {"done"});
+        synchronized (PaymentTrackingStore.class) {
+            SQLiteDatabase db = database(context);
+            try (Cursor cursor = db.query(TABLE, new String[] {"record_json"}, "status=?",
+                new String[] {"done"}, null, null, null)) {
+                while (cursor.moveToNext()) {
+                    JSONObject record = new JSONObject(cursor.getString(0));
+                    addPath(paths, record.optString("imagePath", ""));
+                    addPath(paths, record.optString("qrImagePath", ""));
+                    removed++;
+                }
+            } catch (JSONException ignored) {}
+            if (removed == 0) return 0;
+            db.delete(TABLE, "status=?", new String[] {"done"});
+        }
         deleteFiles(paths);
         return removed;
     }
 
-    static synchronized boolean deleteRecord(Context context, String id) {
+    static boolean deleteRecord(Context context, String id) {
         if (id == null || id.isEmpty()) return false;
-        JSONObject record = findRecord(context, id);
-        if (record == null) return false;
-        database(context).delete(TABLE, "id=?", new String[] {id});
         java.util.ArrayList<String> paths = new java.util.ArrayList<>();
-        addPath(paths, record.optString("imagePath", ""));
-        addPath(paths, record.optString("qrImagePath", ""));
+        synchronized (PaymentTrackingStore.class) {
+            JSONObject record = findRecord(context, id);
+            if (record == null) return false;
+            database(context).delete(TABLE, "id=?", new String[] {id});
+            addPath(paths, record.optString("imagePath", ""));
+            addPath(paths, record.optString("qrImagePath", ""));
+        }
         deleteFiles(paths);
         return true;
     }
@@ -416,7 +429,7 @@ final class PaymentTrackingStore {
 
     private static String normalizePhone(String phone) {
         if (phone == null) return "";
-        String digits = phone.replaceAll("\\D", "");
+        String digits = NON_DIGITS_PATTERN.matcher(phone).replaceAll("");
         return digits.startsWith("84") && digits.length() >= 11
             ? "0" + digits.substring(2) : digits;
     }

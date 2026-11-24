@@ -251,10 +251,10 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                 deletePaymentTrackingRecord(call, result);
                 break;
             case "clearReceivedPaymentRecords":
-                result.success(PaymentTrackingStore.clearReceived(context));
+                clearReceivedPaymentRecords(result);
                 break;
             case "clearDonePaymentRecords":
-                result.success(PaymentTrackingStore.clearDone(context));
+                clearDonePaymentRecords(result);
                 break;
             case "savePaymentTrackingImage":
                 savePaymentTrackingImage(call, result);
@@ -861,44 +861,134 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
     }
 
     private void setPaymentTrackingZaloStatus(MethodCall call, Result result) {
-        String id = call.argument("id");
-        String status = call.argument("deliveryStatus");
-        boolean updated = PaymentTrackingStore.setZaloDeliveryStatus(context, id, status);
-        if (updated) {
-            PaymentTrackingEventBus.notifyRecordsChanged();
-            FloatingWindowService.refreshPaymentQueueIfVisible();
+        final String id = call.argument("id");
+        final String status = call.argument("deliveryStatus");
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(false);
+            return;
         }
-        result.success(updated);
+        backgroundExecutor.execute(() -> {
+            try {
+                boolean updated = PaymentTrackingStore.setZaloDeliveryStatus(appContext, id, status);
+                if (updated) {
+                    PaymentTrackingEventBus.notifyRecordsChanged();
+                    FloatingWindowService.refreshPaymentQueueIfVisible();
+                }
+                mainHandler.post(() -> result.success(updated));
+            } catch (Exception e) {
+                mainHandler.post(() -> result.error("ZALO_STATUS_FAILED", e.getMessage(), null));
+            }
+        });
     }
 
     private void setPaymentTrackingZaloReply(MethodCall call, Result result) {
-        String id = call.argument("id");
-        String message = call.argument("message");
-        boolean updated = PaymentTrackingStore.setZaloReply(context, id, message);
-        if (updated) {
-            PaymentTrackingEventBus.notifyRecordsChanged();
-            FloatingWindowService.refreshPaymentQueueIfVisible();
+        final String id = call.argument("id");
+        final String message = call.argument("message");
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(false);
+            return;
         }
-        result.success(updated);
+        backgroundExecutor.execute(() -> {
+            try {
+                boolean updated = PaymentTrackingStore.setZaloReply(appContext, id, message);
+                if (updated) {
+                    PaymentTrackingEventBus.notifyRecordsChanged();
+                    FloatingWindowService.refreshPaymentQueueIfVisible();
+                }
+                mainHandler.post(() -> result.success(updated));
+            } catch (Exception e) {
+                mainHandler.post(() -> result.error("ZALO_REPLY_FAILED", e.getMessage(), null));
+            }
+        });
     }
 
     private void setPaymentTrackingReceived(MethodCall call, Result result) {
-        String id = call.argument("id");
-        Boolean received = call.argument("received");
+        final String id = call.argument("id");
+        final Boolean received = call.argument("received");
         if (id == null || received == null) {
             result.error("INVALID_ARGUMENT", "Thiếu mã khoản hoặc trạng thái", null);
             return;
         }
-        result.success(PaymentTrackingStore.setReceived(context, id, received));
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(false);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                boolean updated = PaymentTrackingStore.setReceived(appContext, id, received);
+                if (updated) {
+                    FloatingWindowService.refreshPaymentQueueIfVisible();
+                }
+                mainHandler.post(() -> result.success(updated));
+            } catch (Exception e) {
+                mainHandler.post(() -> result.error("SET_RECEIVED_FAILED", e.getMessage(), null));
+            }
+        });
     }
 
     private void deletePaymentTrackingRecord(MethodCall call, Result result) {
-        String id = call.argument("id");
+        final String id = call.argument("id");
         if (id == null || id.isEmpty()) {
             result.error("INVALID_ARGUMENT", "Thiếu mã khoản cần xóa", null);
             return;
         }
-        result.success(PaymentTrackingStore.deleteRecord(context, id));
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(false);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                boolean deleted = PaymentTrackingStore.deleteRecord(appContext, id);
+                if (deleted) {
+                    FloatingWindowService.refreshPaymentQueueIfVisible();
+                }
+                mainHandler.post(() -> result.success(deleted));
+            } catch (Exception e) {
+                mainHandler.post(() -> result.error("DELETE_RECORD_FAILED", e.getMessage(), null));
+            }
+        });
+    }
+
+    private void clearReceivedPaymentRecords(Result result) {
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(0);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                int removed = PaymentTrackingStore.clearReceived(appContext);
+                if (removed > 0) {
+                    FloatingWindowService.refreshPaymentQueueIfVisible();
+                }
+                mainHandler.post(() -> result.success(removed));
+            } catch (Exception e) {
+                mainHandler.post(() -> result.error("CLEAR_RECEIVED_FAILED", e.getMessage(), null));
+            }
+        });
+    }
+
+    private void clearDonePaymentRecords(Result result) {
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(0);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                int removed = PaymentTrackingStore.clearDone(appContext);
+                if (removed > 0) {
+                    FloatingWindowService.refreshPaymentQueueIfVisible();
+                }
+                mainHandler.post(() -> result.success(removed));
+            } catch (Exception e) {
+                mainHandler.post(() -> result.error("CLEAR_DONE_FAILED", e.getMessage(), null));
+            }
+        });
     }
 
     private void openSmsConversation(MethodCall call, Result result) {
@@ -1006,26 +1096,29 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
     }
 
     private void savePaymentTrackingImageToGallery(String id, Result result) {
-        JSONObject record = PaymentTrackingStore.findRecord(context, id);
-        if (record == null) {
-            result.error("RECORD_NOT_FOUND", "Không tìm thấy khoản chuyển khoản", null);
+        final Context appContext = context;
+        if (appContext == null) {
+            result.error("NO_CONTEXT", "Application context is null", null);
             return;
         }
-        final String sourcePath = record.optString("imagePath", "");
-        if (sourcePath.isEmpty()) {
-            result.error("IMAGE_NOT_FOUND", "Khoản này chưa có ảnh", null);
-            return;
-        }
-        String orderCode = record.optString("orderCode", "");
-        final String finalOrderCode = orderCode;
-
         backgroundExecutor.execute(() -> {
             try {
-                Uri outputUri = PaymentReceiptImageExporter.save(context, sourcePath, finalOrderCode);
+                JSONObject record = PaymentTrackingStore.findRecord(appContext, id);
+                if (record == null) {
+                    mainHandler.post(() -> result.error("RECORD_NOT_FOUND", "Không tìm thấy khoản chuyển khoản", null));
+                    return;
+                }
+                final String sourcePath = record.optString("imagePath", "");
+                if (sourcePath.isEmpty()) {
+                    mainHandler.post(() -> result.error("IMAGE_NOT_FOUND", "Khoản này chưa có ảnh", null));
+                    return;
+                }
+                final String finalOrderCode = record.optString("orderCode", "");
+                Uri outputUri = PaymentReceiptImageExporter.save(appContext, sourcePath, finalOrderCode);
                 final String uriText = outputUri.toString();
 
                 if ("received".equals(record.optString("status"))) {
-                    PaymentTrackingStore.setStatus(context, id, "done");
+                    PaymentTrackingStore.setStatus(appContext, id, "done");
                     PaymentTrackingEventBus.notifyRecordsChanged();
                     FloatingWindowService.refreshPaymentQueueIfVisible();
                 }
@@ -1038,18 +1131,29 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
     }
 
     private void setPaymentTrackingStatus(MethodCall call, Result result) {
-        String id = call.argument("id");
-        String status = call.argument("status");
-        if (id != null && !id.isEmpty() && status != null && !status.isEmpty()) {
-            boolean success = PaymentTrackingStore.setStatus(context, id, status);
-            if (success) {
-                PaymentTrackingEventBus.notifyRecordsChanged();
-                FloatingWindowService.refreshPaymentQueueIfVisible();
-            }
-            result.success(success);
-        } else {
+        final String id = call.argument("id");
+        final String status = call.argument("status");
+        if (id == null || id.isEmpty() || status == null || status.isEmpty()) {
             result.success(false);
+            return;
         }
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(false);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                boolean success = PaymentTrackingStore.setStatus(appContext, id, status);
+                if (success) {
+                    PaymentTrackingEventBus.notifyRecordsChanged();
+                    FloatingWindowService.refreshPaymentQueueIfVisible();
+                }
+                mainHandler.post(() -> result.success(success));
+            } catch (Exception e) {
+                mainHandler.post(() -> result.error("SET_STATUS_FAILED", e.getMessage(), null));
+            }
+        });
     }
 
     private void getFloatingOpacity(Result result) {
@@ -1732,16 +1836,22 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
             result.error("INVALID_ARGS", "Missing filePath", null);
             return;
         }
-        java.io.File file = new java.io.File(filePath);
-        if (!file.exists()) {
-            result.error("NOT_FOUND", "File ghi âm không tồn tại", null);
-            return;
-        }
         try {
+            java.io.File recordingsDir = CallRecordingStore.INSTANCE.getRecordingsDir(context).getCanonicalFile();
+            java.io.File canonicalFile = new java.io.File(filePath).getCanonicalFile();
+            if (!canonicalFile.getPath().startsWith(recordingsDir.getPath() + java.io.File.separator)
+                || !isAllowedAudioFileName(canonicalFile.getName())) {
+                result.error("INVALID_PATH", "Đường dẫn hoặc định dạng file ghi âm không hợp lệ", null);
+                return;
+            }
+            if (!canonicalFile.isFile()) {
+                result.error("NOT_FOUND", "File ghi âm không tồn tại", null);
+                return;
+            }
             String authority = context.getPackageName() + ".timemark.fileprovider";
-            android.net.Uri uri = androidx.core.content.FileProvider.getUriForFile(context, authority, file);
+            android.net.Uri uri = androidx.core.content.FileProvider.getUriForFile(context, authority, canonicalFile);
             android.content.Intent sendIntent = new android.content.Intent(android.content.Intent.ACTION_SEND);
-            sendIntent.setType(resolveAudioMimeType(file.getName()));
+            sendIntent.setType(resolveAudioMimeType(canonicalFile.getName()));
             sendIntent.putExtra(android.content.Intent.EXTRA_STREAM, uri);
             if (title != null && !title.trim().isEmpty()) {
                 sendIntent.putExtra(android.content.Intent.EXTRA_SUBJECT, title);
@@ -1758,6 +1868,20 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
         } catch (Exception e) {
             result.error("SHARE_FAILED", e.getMessage(), null);
         }
+    }
+
+    private boolean isAllowedAudioFileName(String fileName) {
+        if (fileName == null || fileName.isEmpty()) return false;
+        String lower = fileName.toLowerCase(java.util.Locale.US);
+        return lower.endsWith(".m4a")
+            || lower.endsWith(".mp3")
+            || lower.endsWith(".aac")
+            || lower.endsWith(".amr")
+            || lower.endsWith(".3gp")
+            || lower.endsWith(".wav")
+            || lower.endsWith(".ogg")
+            || lower.endsWith(".opus")
+            || lower.endsWith(".flac");
     }
 
     private void setCallRecordingAudioSource(MethodCall call, Result result) {
@@ -1885,11 +2009,19 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
     }
 
     private void getSystemCallRecSyncStatus(Result result) {
-        if (context == null) {
+        final Context appContext = context;
+        if (appContext == null) {
             result.success(new java.util.HashMap<>());
             return;
         }
-        result.success(SystemCallRecordingSync.INSTANCE.getStatus(context));
+        backgroundExecutor.execute(() -> {
+            try {
+                Map<String, Object> status = SystemCallRecordingSync.INSTANCE.getStatus(appContext);
+                callRecMainHandler.post(() -> result.success(status));
+            } catch (Exception e) {
+                callRecMainHandler.post(() -> result.error("SYNC_STATUS_FAILED", e.getMessage(), null));
+            }
+        });
     }
 
     private void pickSystemCallRecFolder(Result result) {

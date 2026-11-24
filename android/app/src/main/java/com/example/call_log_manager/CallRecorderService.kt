@@ -152,6 +152,20 @@ class CallRecorderService : Service() {
                 null
             }
 
+            val publicBuilder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+            }
+            val publicNotification = publicBuilder
+                .setContentTitle("Đang ghi âm cuộc gọi")
+                .setContentText("Đang ghi âm · Mở khóa để xem chi tiết")
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setOngoing(true)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .build()
+
             val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 Notification.Builder(this, CHANNEL_ID)
             } else {
@@ -170,6 +184,8 @@ class CallRecorderService : Service() {
                 .setContentText(body)
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                 .setOngoing(true)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setPublicVersion(publicNotification)
 
             if (pendingIntent != null) {
                 builder.setContentIntent(pendingIntent)
@@ -209,6 +225,7 @@ class CallRecorderService : Service() {
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "Thông báo trạng thái khi ghi âm cuộc gọi chủ động"
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                 setShowBadge(false)
             }
             val manager = getSystemService(NotificationManager::class.java)

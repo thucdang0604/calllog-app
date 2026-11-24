@@ -36,6 +36,7 @@ import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
@@ -62,9 +63,12 @@ import org.json.JSONObject;
 
 import androidx.core.content.ContextCompat;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -84,6 +88,9 @@ public class FloatingWindowService extends Service {
     private static final String CHANNEL_ID = "floating_window_channel";
     private static final int NOTIFICATION_ID = 1001;
     private static final String PREFS_NAME = "floating_window_state";
+    private static final Pattern DIACRITICS_PATTERN = Pattern.compile("\\p{InCombiningDiacriticalMarks}+");
+    private static final Pattern NON_DIGITS_PATTERN = Pattern.compile("\\D");
+    private static final Pattern NON_PHONE_CHARS_PATTERN = Pattern.compile("[^0-9+]");
     public static final String ACTION_SHOW_CALL_RECORD_PILL = "com.example.call_log_manager.action.SHOW_CALL_RECORD_PILL";
     public static final String ACTION_HIDE_CALL_RECORD_PILL = "com.example.call_log_manager.action.HIDE_CALL_RECORD_PILL";
     private static volatile FloatingWindowService activeService;
@@ -865,6 +872,26 @@ public class FloatingWindowService extends Service {
         });
     }
 
+    private void clearPanelViewReferences() {
+        floatingContainer = null;
+        callsContainer = null;
+        paymentQueueFilter = null;
+        callsScrollView = null;
+        batchUpdateButton = null;
+        paymentTrackingButton = null;
+        paymentPendingTab = null;
+        paymentReceivedTab = null;
+        panelResizeHandle = null;
+        smsInputContainer = null;
+        smsQuickNotesContainer = null;
+        amountInput = null;
+        sendSmsButton = null;
+        sendZaloButton = null;
+        cancelSmsButton = null;
+        currentCallHolders.clear();
+        currentQuickNotes.clear();
+    }
+
     private void showFloatingBubble() {
         if (!canDrawOverlay()) return;
         if (floatingView != null && bubbleMode) return;
@@ -874,13 +901,7 @@ public class FloatingWindowService extends Service {
         paymentQueueMode = false;
         unregisterCallLogObserver();
         mainHandler.removeCallbacks(debouncedCallRefresh);
-        callsContainer = null;
-        callsScrollView = null;
-        paymentQueueFilter = null;
-        paymentTrackingButton = null;
-        paymentPendingTab = null;
-        paymentReceivedTab = null;
-        currentCallHolders.clear();
+        clearPanelViewReferences();
 
         try {
             replaceFloatingView(R.layout.floating_bubble, dp(56), dp(56));
@@ -1077,11 +1098,21 @@ public class FloatingWindowService extends Service {
 
         backgroundExecutor.execute(() -> {
             final JSONArray records = PaymentTrackingStore.getActiveRecords(this);
-            mainHandler.post(() -> renderPaymentQueueRecords(records));
+            final Set<String> podIds = new HashSet<>();
+            for (int i = 0; i < records.length(); i++) {
+                JSONObject r = records.optJSONObject(i);
+                if (r == null) continue;
+                String id = r.optString("id", "");
+                String img = r.optString("imagePath", "").trim();
+                if (!id.isEmpty() && !img.isEmpty() && new File(img).isFile()) {
+                    podIds.add(id);
+                }
+            }
+            mainHandler.post(() -> renderPaymentQueueRecords(records, podIds));
         });
     }
 
-    private void renderPaymentQueueRecords(JSONArray records) {
+    private void renderPaymentQueueRecords(JSONArray records, Set<String> podIds) {
         if (floatingView == null || bubbleMode || !paymentQueueMode || callsContainer == null) return;
         currentCallHolders.clear();
         callsContainer.removeAllViews();
@@ -1106,7 +1137,8 @@ public class FloatingWindowService extends Service {
             else pendingCount++;
 
             if (received == paymentQueueShowingReceived) {
-                addPaymentQueueRow(record, received);
+                boolean hasPod = podIds.contains(record.optString("id", ""));
+                addPaymentQueueRow(record, received, hasPod);
             }
         }
 
@@ -1118,8 +1150,8 @@ public class FloatingWindowService extends Service {
             emptyView.setText(paymentQueueShowingReceived
                 ? "Chưa có khoản đã nhận"
                 : "Không có khoản chờ chuyển khoản");
-            emptyView.setTextColor(0xFF666666);
-            emptyView.setTextSize(11);
+            emptyView.setTextColor(0xCCFFFFFF);
+            emptyView.setTextSize(12);
             emptyView.setGravity(Gravity.CENTER);
             emptyView.setPadding(dp(6), dp(8), dp(6), dp(8));
             callsContainer.addView(emptyView, new LinearLayout.LayoutParams(
@@ -1168,10 +1200,10 @@ public class FloatingWindowService extends Service {
             + tab.getText().toString());
     }
 
-    private void addPaymentQueueRow(JSONObject record, boolean received) {
+    private void addPaymentQueueRow(JSONObject record, boolean received, boolean hasPod) {
         String id = record.optString("id", "");
         String phone = record.optString("phone", "");
-        String digits = phone.replaceAll("\\D", "");
+        String digits = NON_DIGITS_PATTERN.matcher(phone).replaceAll("");
         String lastFour = digits.length() > 4 ? digits.substring(digits.length() - 4) : digits;
         String orderCode = record.optString("orderCode", "").trim();
         String amount = record.optString("amount", "").trim();
@@ -1328,7 +1360,6 @@ public class FloatingWindowService extends Service {
         amountView.setEllipsize(android.text.TextUtils.TruncateAt.END);
 
         // Modern Pill Button
-        boolean hasPod = imagePath != null && !imagePath.trim().isEmpty() && new java.io.File(imagePath).isFile();
         Button receivedButton = new Button(this);
         if (received) {
             receivedButton.setText(hasPod ? "POD" : "✓ Xong");
@@ -1354,23 +1385,51 @@ public class FloatingWindowService extends Service {
             if (received) {
                 if (hasPod) {
                     openPaymentPod(id, imagePath);
-                } else if (PaymentTrackingStore.setStatus(FloatingWindowService.this, id, "done")) {
-                    PaymentTrackingEventBus.notifyRecordsChanged();
-                    renderPaymentQueue();
-                    Toast.makeText(FloatingWindowService.this, "Đã chuyển đơn sang Đã xong", Toast.LENGTH_SHORT).show();
+                } else {
+                    receivedButton.setEnabled(false);
+                    backgroundExecutor.execute(() -> {
+                        boolean updated = PaymentTrackingStore.setStatus(FloatingWindowService.this, id, "done");
+                        mainHandler.post(() -> {
+                            if (updated) {
+                                PaymentTrackingEventBus.notifyRecordsChanged();
+                                renderPaymentQueue();
+                                Toast.makeText(FloatingWindowService.this, "Đã chuyển đơn sang Đã xong", Toast.LENGTH_SHORT).show();
+                            } else {
+                                receivedButton.setEnabled(true);
+                            }
+                        });
+                    });
                 }
-            } else if (PaymentTrackingStore.setReceived(FloatingWindowService.this, id, true)) {
-                PaymentTrackingEventBus.notifyRecordsChanged();
-                renderPaymentQueue();
+            } else {
+                receivedButton.setEnabled(false);
+                backgroundExecutor.execute(() -> {
+                    boolean updated = PaymentTrackingStore.setReceived(FloatingWindowService.this, id, true);
+                    mainHandler.post(() -> {
+                        if (updated) {
+                            PaymentTrackingEventBus.notifyRecordsChanged();
+                            renderPaymentQueue();
+                        } else {
+                            receivedButton.setEnabled(true);
+                        }
+                    });
+                });
             }
         });
         if (received && hasPod) {
             receivedButton.setOnLongClickListener(v -> {
-                if (PaymentTrackingStore.setStatus(FloatingWindowService.this, id, "done")) {
-                    PaymentTrackingEventBus.notifyRecordsChanged();
-                    renderPaymentQueue();
-                    Toast.makeText(FloatingWindowService.this, "Đã chuyển đơn sang Đã xong", Toast.LENGTH_SHORT).show();
-                }
+                receivedButton.setEnabled(false);
+                backgroundExecutor.execute(() -> {
+                    boolean updated = PaymentTrackingStore.setStatus(FloatingWindowService.this, id, "done");
+                    mainHandler.post(() -> {
+                        if (updated) {
+                            PaymentTrackingEventBus.notifyRecordsChanged();
+                            renderPaymentQueue();
+                            Toast.makeText(FloatingWindowService.this, "Đã chuyển đơn sang Đã xong", Toast.LENGTH_SHORT).show();
+                        } else {
+                            receivedButton.setEnabled(true);
+                        }
+                    });
+                });
                 return true;
             });
         }
@@ -1441,7 +1500,7 @@ public class FloatingWindowService extends Service {
     }
 
     private void openSmsConversation(String rawPhone) {
-        String cleanPhone = rawPhone == null ? "" : rawPhone.replaceAll("[^0-9+]", "");
+        String cleanPhone = rawPhone == null ? "" : NON_PHONE_CHARS_PATTERN.matcher(rawPhone).replaceAll("");
         if (cleanPhone.isEmpty()) {
             Toast.makeText(this, "Không có số điện thoại để mở tin nhắn", Toast.LENGTH_SHORT).show();
             return;
@@ -1491,26 +1550,34 @@ public class FloatingWindowService extends Service {
     }
 
     private void openPaymentPod(String recordId, String imagePath) {
-        if (imagePath == null || imagePath.isEmpty() || !new java.io.File(imagePath).isFile()) {
-            if (recordId != null && !recordId.isEmpty()) {
-                PaymentTrackingStore.setStatus(this, recordId, "done");
-                PaymentTrackingEventBus.notifyRecordsChanged();
-                renderPaymentQueue();
-                Toast.makeText(this, "Đơn không có ảnh POD -> Đã chuyển sang Đã xong", Toast.LENGTH_SHORT).show();
-            } else {
-                Toast.makeText(this, "Đơn này chưa có ảnh POD", Toast.LENGTH_SHORT).show();
+        backgroundExecutor.execute(() -> {
+            boolean exists = imagePath != null && !imagePath.isEmpty() && new File(imagePath).isFile();
+            if (!exists) {
+                boolean markedDone = recordId != null && !recordId.isEmpty()
+                    && PaymentTrackingStore.setStatus(FloatingWindowService.this, recordId, "done");
+                mainHandler.post(() -> {
+                    if (markedDone) {
+                        PaymentTrackingEventBus.notifyRecordsChanged();
+                        renderPaymentQueue();
+                        Toast.makeText(FloatingWindowService.this, "Đơn không có ảnh POD -> Đã chuyển sang Đã xong", Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(FloatingWindowService.this, "Đơn này chưa có ảnh POD", Toast.LENGTH_SHORT).show();
+                    }
+                });
+                return;
             }
-            return;
-        }
-        try {
-            Intent intent = new Intent(this, PaymentPodViewerActivity.class);
-            intent.putExtra(PaymentPodViewerActivity.EXTRA_RECORD_ID, recordId);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
-        } catch (Exception error) {
-            Log.e(TAG, "Could not open POD image", error);
-            Toast.makeText(this, "Không mở được ảnh POD", Toast.LENGTH_SHORT).show();
-        }
+            mainHandler.post(() -> {
+                try {
+                    Intent intent = new Intent(FloatingWindowService.this, PaymentPodViewerActivity.class);
+                    intent.putExtra(PaymentPodViewerActivity.EXTRA_RECORD_ID, recordId);
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                } catch (Exception error) {
+                    Log.e(TAG, "Could not open POD image", error);
+                    Toast.makeText(FloatingWindowService.this, "Không mở được ảnh POD", Toast.LENGTH_SHORT).show();
+                }
+            });
+        });
     }
 
     private void openTimeMarkCamera() {
@@ -1530,7 +1597,7 @@ public class FloatingWindowService extends Service {
             return;
         }
 
-        String phoneDigits = rawPhone.replaceAll("\\D", "");
+        String phoneDigits = NON_DIGITS_PATTERN.matcher(rawPhone).replaceAll("");
         if (phoneDigits.startsWith("84") && phoneDigits.length() >= 11) {
             phoneDigits = "0" + phoneDigits.substring(2);
         }
@@ -1634,8 +1701,7 @@ public class FloatingWindowService extends Service {
         if (text == null || text.isEmpty()) return "";
         String normalized = text.replace("Đ", "D").replace("đ", "d").replace("₫", "d");
         normalized = Normalizer.normalize(normalized, Normalizer.Form.NFD);
-        Pattern pattern = Pattern.compile("\\p{InCombiningDiacriticalMarks}+");
-        return pattern.matcher(normalized).replaceAll("");
+        return DIACRITICS_PATTERN.matcher(normalized).replaceAll("");
     }
 
     private void loadAndRenderQuickNotes() {
@@ -1753,7 +1819,7 @@ public class FloatingWindowService extends Service {
             return;
         }
 
-        String cleanPhone = targetPhone.replaceAll("[^0-9+]", "");
+        String cleanPhone = NON_PHONE_CHARS_PATTERN.matcher(targetPhone).replaceAll("");
         if (cleanPhone.isEmpty()) {
             cleanPhone = targetPhone;
         }
@@ -1879,15 +1945,29 @@ public class FloatingWindowService extends Service {
     }
 
     private void executeSendSms(String phone, String amount, String message, int partCount) {
-        String sessionId = PaymentTrackingStore.createSmsSession(this, phone, amount, message);
-        if (sessionId.isEmpty()) {
-            Toast.makeText(this, "Không lưu được phiên nhắn tin", Toast.LENGTH_LONG).show();
-            hideSmsInput();
-            return;
-        }
-        final String finalSessionId = sessionId;
+        hideSmsInput();
 
         backgroundExecutor.execute(() -> {
+            final String finalSessionId = PaymentTrackingStore.createSmsSession(FloatingWindowService.this, phone, amount, message);
+            if (finalSessionId.isEmpty()) {
+                mainHandler.post(() -> Toast.makeText(FloatingWindowService.this, "Không lưu được phiên nhắn tin", Toast.LENGTH_LONG).show());
+                return;
+            }
+
+            mainHandler.post(() -> {
+                try {
+                    Intent scanIntent = new Intent(FloatingWindowService.this, OrderScanCaptureActivity.class);
+                    scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_SESSION_ID, finalSessionId);
+                    scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_PHONE, phone);
+                    scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_MESSAGE, message);
+                    scanIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+                    startActivity(scanIntent);
+                } catch (Exception e) {
+                    Log.e(TAG, "Không thể mở màn quét mã đơn", e);
+                    Toast.makeText(FloatingWindowService.this, "Không thể mở camera quét mã đơn", Toast.LENGTH_LONG).show();
+                }
+            });
+
             try {
                 SmsManager smsManager;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -1897,11 +1977,11 @@ public class FloatingWindowService extends Service {
                 }
 
                 String requestId = UUID.randomUUID().toString();
-                Intent sentIntent = new Intent(this, SmsSentResultReceiver.class);
+                Intent sentIntent = new Intent(FloatingWindowService.this, SmsSentResultReceiver.class);
                 sentIntent.setAction(getPackageName() + ".SMS_SENT." + requestId);
                 sentIntent.putExtra("sessionId", finalSessionId);
                 PendingIntent sentPendingIntent = PendingIntent.getBroadcast(
-                    this,
+                    FloatingWindowService.this,
                     requestId.hashCode(),
                     sentIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
@@ -1932,20 +2012,6 @@ public class FloatingWindowService extends Service {
                 mainHandler.post(() -> Toast.makeText(FloatingWindowService.this, "❌ Lỗi gửi SMS: " + e.getMessage(), Toast.LENGTH_LONG).show());
             }
         });
-
-        try {
-            Intent scanIntent = new Intent(this, OrderScanCaptureActivity.class);
-            scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_SESSION_ID, finalSessionId);
-            scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_PHONE, phone);
-            scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_MESSAGE, message);
-            scanIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
-            startActivity(scanIntent);
-        } catch (Exception e) {
-            Log.e(TAG, "Không thể mở màn quét mã đơn", e);
-            Toast.makeText(this, "Không thể mở camera quét mã đơn", Toast.LENGTH_LONG).show();
-        }
-
-        hideSmsInput();
     }
 
     private void sendZalo() {
@@ -1959,7 +2025,7 @@ public class FloatingWindowService extends Service {
             Toast.makeText(this, "Số điện thoại không hợp lệ", Toast.LENGTH_SHORT).show();
             return;
         }
-        String cleanPhone = targetPhone.replaceAll("[^0-9+]", "");
+        String cleanPhone = NON_PHONE_CHARS_PATTERN.matcher(targetPhone).replaceAll("");
         if (amountInput == null || amountInput.getText().toString().trim().isEmpty()) {
             Toast.makeText(this, "Vui lòng nhập số tiền", Toast.LENGTH_SHORT).show();
             return;
@@ -1999,21 +2065,22 @@ public class FloatingWindowService extends Service {
                 return;
             }
 
+            JSONObject session = PaymentTrackingStore.findRecord(
+                FloatingWindowService.this,
+                sessionId
+            );
+            final String preparedMessage = session == null ? "" : session.optString("message", "");
+            backgroundExecutor.execute(() -> PaymentQrShareManager.prepareAccountQrForZalo(
+                FloatingWindowService.this,
+                sessionId,
+                finalAmount
+            ));
+
             mainHandler.post(() -> {
                 if (sendZaloButton != null) {
                     sendZaloButton.setEnabled(true);
                     sendZaloButton.setText("Z");
                 }
-                JSONObject session = PaymentTrackingStore.findRecord(
-                    FloatingWindowService.this,
-                    sessionId
-                );
-                String preparedMessage = session == null ? "" : session.optString("message", "");
-                backgroundExecutor.execute(() -> PaymentQrShareManager.prepareAccountQrForZalo(
-                    FloatingWindowService.this,
-                    sessionId,
-                    finalAmount
-                ));
                 try {
                     Intent scanIntent = new Intent(
                         FloatingWindowService.this,
@@ -2044,7 +2111,7 @@ public class FloatingWindowService extends Service {
     }
 
     private String normalizePaymentAmount(String rawAmount) {
-        String digits = rawAmount == null ? "" : rawAmount.replaceAll("\\D", "");
+        String digits = rawAmount == null ? "" : NON_DIGITS_PATTERN.matcher(rawAmount).replaceAll("");
         if (digits.isEmpty()) return null;
 
         try {
@@ -2174,7 +2241,7 @@ public class FloatingWindowService extends Service {
     }
 
     private void setupCallRecordPillTouch(View view) {
-        final int touchSlopPx = dp(8);
+        final int touchSlopPx = ViewConfiguration.get(this).getScaledTouchSlop();
         view.setOnTouchListener(new View.OnTouchListener() {
             private int startX;
             private int startY;
@@ -2369,11 +2436,8 @@ public class FloatingWindowService extends Service {
                 }
             }
         }
-        callsContainer = null;
-        callsScrollView = null;
-        paymentTrackingButton = null;
+        clearPanelViewReferences();
         paymentQueueMode = false;
-        currentCallHolders.clear();
         if (callRecordPillView == null) {
             unregisterPhoneStateListener();
             try {
@@ -2600,11 +2664,8 @@ public class FloatingWindowService extends Service {
             floatingView = null;
             isFloatingWindowShowing = false;
         }
-        callsContainer = null;
-        callsScrollView = null;
-        paymentTrackingButton = null;
+        clearPanelViewReferences();
         paymentQueueMode = false;
-        currentCallHolders.clear();
         if (!backgroundExecutor.isShutdown()) {
             backgroundExecutor.shutdownNow();
         }

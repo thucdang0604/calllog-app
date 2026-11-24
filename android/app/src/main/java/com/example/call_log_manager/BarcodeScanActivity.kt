@@ -26,6 +26,7 @@ import android.util.Log
 import android.util.Size
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.ImageButton
 import android.widget.TextView
@@ -144,6 +145,7 @@ class BarcodeScanActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         volumeControlStream = AudioManager.STREAM_MUSIC
         setContentView(R.layout.activity_barcode_scan)
         soundPlayer.prepareAsync()
@@ -721,6 +723,7 @@ class BarcodeScanActivity : AppCompatActivity() {
 
             val options = BitmapFactory.Options().apply {
                 inSampleSize = if (maxOf(frame.width, frame.height) >= 1920) 2 else 1
+                inPreferredConfig = Bitmap.Config.RGB_565
             }
             decoded = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, options) ?: return
 
@@ -837,6 +840,7 @@ class BarcodeScanActivity : AppCompatActivity() {
         isFinishingSession = true
         btnDone.isEnabled = false
         btnClose.isEnabled = false
+        btnDone.text = "Đang lưu..."
 
         if (pendingPhotoTasks.get() <= 0) {
             deliverResultAndFinish()

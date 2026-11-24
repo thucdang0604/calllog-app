@@ -8,6 +8,7 @@ import android.content.Context;
 import android.util.DisplayMetrics;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.view.WindowMetrics;
 
@@ -16,12 +17,12 @@ public class FloatingTouchListener implements View.OnTouchListener {
     private final View floatingView;
     private final Context context;
     private final boolean triggerClickOnTap;
+    private final int touchSlop;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Runnable snapRunnable = null;
     private int initialX, initialY;
     private float initialTouchX, initialTouchY;
     private boolean isDragging = false;
-    private static final int TOUCH_SLOP = 10; // Pixels threshold to start drag
 
     public FloatingTouchListener(WindowManager windowManager, View floatingView, Context context) {
         this(windowManager, floatingView, context, false);
@@ -32,6 +33,7 @@ public class FloatingTouchListener implements View.OnTouchListener {
         this.floatingView = floatingView;
         this.context = context;
         this.triggerClickOnTap = triggerClickOnTap;
+        this.touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
     }
 
     @Override
@@ -60,7 +62,7 @@ public class FloatingTouchListener implements View.OnTouchListener {
                 float dx = event.getRawX() - initialTouchX;
                 float dy = event.getRawY() - initialTouchY;
 
-                if (!isDragging && (Math.abs(dx) > TOUCH_SLOP || Math.abs(dy) > TOUCH_SLOP)) {
+                if (!isDragging && (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop)) {
                     isDragging = true;
                 }
 

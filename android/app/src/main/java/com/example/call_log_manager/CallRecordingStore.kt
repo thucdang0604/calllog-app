@@ -23,9 +23,11 @@ internal object CallRecordingStore {
     private const val MAX_IGNORED_SIGNATURES = 400
     const val RETENTION_DAYS = 30L
     private const val RETENTION_MS = RETENTION_DAYS * 24L * 60L * 60L * 1000L
+    private const val ORPHAN_SWEEP_INTERVAL_MS = 10L * 60L * 1000L
     private val SUPPORTED_AUDIO_EXTS = setOf("m4a", "mp3", "aac", "amr", "3gp", "wav", "ogg", "opus", "flac")
 
     private val lock = Any()
+    private var lastOrphanSweepMs: Long = 0L
 
     fun getRecordingsDir(context: Context): File {
         val dir = File(context.filesDir, RECORDINGS_DIR)
@@ -161,20 +163,24 @@ internal object CallRecordingStore {
         }
 
         // Remove orphaned audio files (older than 1h for stale raw_ temp files, 24h for unindexed files)
-        val orphanGraceMs = 24L * 60L * 60L * 1000L
-        val staleRawGraceMs = 60L * 60L * 1000L
-        val files = getRecordingsDir(context).listFiles() ?: emptyArray()
-        for (f in files) {
-            if (!f.isFile) continue
-            val ext = f.extension.lowercase()
-            if (!SUPPORTED_AUDIO_EXTS.contains(ext)) continue
-            if (!keptPaths.contains(f.absolutePath)) {
-                val age = now - f.lastModified()
-                val isStaleRaw = f.name.startsWith("raw_") && !CallRecorderService.isRunning && age > staleRawGraceMs
-                if (isStaleRaw || age > orphanGraceMs) {
-                    try {
-                        f.delete()
-                    } catch (_: Exception) {}
+        // Throttled to once per 10 minutes to avoid repeated listFiles() disk sweeps on app resume / batch sync.
+        if (now - lastOrphanSweepMs >= ORPHAN_SWEEP_INTERVAL_MS) {
+            lastOrphanSweepMs = now
+            val orphanGraceMs = 24L * 60L * 60L * 1000L
+            val staleRawGraceMs = 60L * 60L * 1000L
+            val files = getRecordingsDir(context).listFiles() ?: emptyArray()
+            for (f in files) {
+                if (!f.isFile) continue
+                val ext = f.extension.lowercase()
+                if (!SUPPORTED_AUDIO_EXTS.contains(ext)) continue
+                if (!keptPaths.contains(f.absolutePath)) {
+                    val age = now - f.lastModified()
+                    val isStaleRaw = f.name.startsWith("raw_") && !CallRecorderService.isRunning && age > staleRawGraceMs
+                    if (isStaleRaw || age > orphanGraceMs) {
+                        try {
+                            f.delete()
+                        } catch (_: Exception) {}
+                    }
                 }
             }
         }
@@ -183,6 +189,21 @@ internal object CallRecordingStore {
             writeIndexLocked(context, kept)
         }
         return Pair(kept, changed)
+    }
+
+    fun getKnownSystemSignatures(context: Context): HashSet<String> {
+        val known = HashSet<String>()
+        synchronized(lock) {
+            known.addAll(readIgnoredSignaturesLocked(context))
+            val array = readIndexLocked(context)
+            for (i in 0 until array.length()) {
+                val sig = array.optJSONObject(i)?.optString("sourceSignature", "") ?: ""
+                if (sig.isNotEmpty()) {
+                    known.add(sig)
+                }
+            }
+        }
+        return known
     }
 
     fun hasSystemSignature(context: Context, signature: String): Boolean {
@@ -247,7 +268,8 @@ internal object CallRecordingStore {
         callLogId: Int = -1,
         peakAmplitude: Int = -1,
         origin: String = "in_app",
-        sourceSignature: String = ""
+        sourceSignature: String = "",
+        notify: Boolean = true
     ) {
         val resolvedName = resolveContactNameIfBlank(context, phoneNumber, contactName)
         synchronized(lock) {
@@ -297,7 +319,9 @@ internal object CallRecordingStore {
             for (item in list) sorted.put(item)
             writeIndexLocked(context, sorted)
         }
-        CallRecordingEventBus.notifyRecordingsUpdated()
+        if (notify) {
+            CallRecordingEventBus.notifyRecordingsUpdated()
+        }
     }
 
     fun listRecordings(context: Context): List<Map<String, Any?>> {
