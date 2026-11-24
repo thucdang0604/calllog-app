@@ -120,6 +120,38 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
     }
   }
 
+  bool _sameRecordingList(
+    List<CallRecordingItem> a,
+    List<CallRecordingItem> b,
+  ) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final x = a[i];
+      final y = b[i];
+      if (x.id != y.id ||
+          x.filePath != y.filePath ||
+          x.durationMs != y.durationMs ||
+          x.fileSizeBytes != y.fileSizeBytes ||
+          x.callLogId != y.callLogId ||
+          x.peakAmplitude != y.peakAmplitude ||
+          x.audioSource != y.audioSource) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void _updatePlaybackNotifierIfChanged(CallPlaybackState next) {
+    final prev = _playbackStateNotifier.value;
+    if (prev.status != next.status ||
+        prev.filePath != next.filePath ||
+        prev.positionMs != next.positionMs ||
+        prev.durationMs != next.durationMs) {
+      _playbackStateNotifier.value = next;
+    }
+  }
+
   Future<void> _refreshCallRecordingState() async {
     if (_isRefreshingRecordingState) return;
     _isRefreshingRecordingState = true;
@@ -131,12 +163,19 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
         CallRecordingService.getPlaybackState(),
       ]);
       if (!mounted) return;
-      _playbackStateNotifier.value = results[3] as CallPlaybackState;
-      setState(() {
-        _hasCallRecPerms = results[0] as bool;
-        _hasOverlayPerm = results[1] as bool;
-        _recordings = results[2] as List<CallRecordingItem>;
-      });
+      final nextPerms = results[0] as bool;
+      final nextOverlay = results[1] as bool;
+      final nextRecordings = results[2] as List<CallRecordingItem>;
+      _updatePlaybackNotifierIfChanged(results[3] as CallPlaybackState);
+      if (nextPerms != _hasCallRecPerms ||
+          nextOverlay != _hasOverlayPerm ||
+          !_sameRecordingList(_recordings, nextRecordings)) {
+        setState(() {
+          _hasCallRecPerms = nextPerms;
+          _hasOverlayPerm = nextOverlay;
+          _recordings = nextRecordings;
+        });
+      }
     } finally {
       _isRefreshingRecordingState = false;
     }
@@ -145,9 +184,11 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
   Future<void> _reloadRecordingsOnly() async {
     final loaded = await CallRecordingService.getRecordings();
     if (!mounted) return;
-    setState(() {
-      _recordings = loaded;
-    });
+    if (!_sameRecordingList(_recordings, loaded)) {
+      setState(() {
+        _recordings = loaded;
+      });
+    }
   }
 
   Future<void> _openCallRecordingsScreen() async {
@@ -589,37 +630,59 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
       valueListenable: AppSettingsService.notifier,
       builder: (context, settings, _) {
         if (!settings.defaultSmsWarningEnabled) return const SizedBox.shrink();
-        return Container(
+        return Material(
           color: const Color(0xFFFFF3CD),
-          padding: const EdgeInsets.only(left: 12, right: 4, top: 4, bottom: 4),
-          child: Row(
-            children: [
-              const Icon(
-                Icons.warning_amber_rounded,
-                color: Color(0xFF9A6500),
-                size: 21,
-              ),
-              const SizedBox(width: 8),
-              const Expanded(
-                child: Text(
-                  'Delivery Support đang là app SMS mặc định; tin mới có thể không báo.',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: Color(0xFF684700),
-                    fontSize: 12,
+          child: InkWell(
+            onTap: _openDefaultSmsSettings,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.warning_amber_rounded,
+                    color: Color(0xFF9A6500),
+                    size: 21,
                   ),
-                ),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Delivery Support đang là app SMS mặc định; tin mới có thể không báo.',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Color(0xFF684700),
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  TextButton.icon(
+                    onPressed: _openDefaultSmsSettings,
+                    style: TextButton.styleFrom(
+                      foregroundColor: const Color(0xFF684700),
+                      backgroundColor: const Color(0xFFFFE08A),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      minimumSize: const Size(0, 36),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    icon: const Icon(Icons.swap_horiz, size: 16),
+                    label: const Text(
+                      'Đổi lại',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-              IconButton(
-                onPressed: _openDefaultSmsSettings,
-                tooltip: 'Đổi ứng dụng SMS mặc định',
-                icon: const Icon(
-                  Icons.settings_outlined,
-                  color: Color(0xFF684700),
-                ),
-              ),
-            ],
+            ),
           ),
         );
       },
@@ -1107,7 +1170,11 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
                   ),
                 ),
                 title: Text(
-                  call.name ?? call.number ?? 'Unknown',
+                  (call.name != null && call.name!.trim().isNotEmpty)
+                      ? call.name!.trim()
+                      : ((call.number != null && call.number!.trim().isNotEmpty)
+                            ? call.number!.trim()
+                            : 'Số không xác định'),
                   style: const TextStyle(
                     fontWeight: FontWeight.w600,
                     fontSize: 15,
@@ -1169,6 +1236,115 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
       default:
         return Icons.call;
     }
+  }
+}
+
+class SmsPreviewFormatter {
+  SmsPreviewFormatter._();
+
+  static final Map<int, int> _vietnameseRuneMap = _buildRuneMap();
+
+  static Map<int, int> _buildRuneMap() {
+    const groups = <String, String>{
+      'a': 'àáảãạăằắẳẵặâầấẩẫậ',
+      'A': 'ÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬ',
+      'd': 'đ₫',
+      'D': 'Đ',
+      'e': 'èéẻẽẹêềếểễệ',
+      'E': 'ÈÉẺẼẸÊỀẾỂỄỆ',
+      'i': 'ìíỉĩị',
+      'I': 'ÌÍỈĨỊ',
+      'o': 'òóỏõọôồốổỗộơờớởỡợ',
+      'O': 'ÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢ',
+      'u': 'ùúủũụưừứửữự',
+      'U': 'ÙÚỦŨỤƯỪỨỬỮỰ',
+      'y': 'ỳýỷỹỵ',
+      'Y': 'ỲÝỶỸỴ',
+    };
+    final map = <int, int>{};
+    groups.forEach((ascii, accented) {
+      final target = ascii.codeUnitAt(0);
+      for (final rune in accented.runes) {
+        map[rune] = target;
+      }
+    });
+    return map;
+  }
+
+  /// Single-pass Vietnamese accent & `'₫' -> 'd'` stripper matching
+  /// `FloatingWindowService.removeAccents` (both NFC precomposed & NFD marks).
+  static String removeVietnameseAccents(String str) {
+    if (str.isEmpty) return '';
+    var hasNonAscii = false;
+    for (var i = 0; i < str.length; i++) {
+      if (str.codeUnitAt(i) >= 0x80) {
+        hasNonAscii = true;
+        break;
+      }
+    }
+    if (!hasNonAscii) return str;
+
+    final buffer = StringBuffer();
+    for (final rune in str.runes) {
+      // Strip Unicode Combining Diacritical Marks (NFD) just like Java \p{InCombiningDiacriticalMarks}+
+      if (rune >= 0x0300 && rune <= 0x036F) {
+        continue;
+      }
+      buffer.writeCharCode(_vietnameseRuneMap[rune] ?? rune);
+    }
+    return buffer.toString();
+  }
+
+  /// Formats the exact outgoing SMS body produced by `FloatingWindowService.sendSms`.
+  static String buildPreviewMessage({
+    required String template,
+    SmsQuickNote? selectedNote,
+    String sampleAmount = '250.000',
+    bool forceZeroOrder = false,
+  }) {
+    final noteText = selectedNote == null
+        ? ''
+        : (selectedNote.content.trim().isNotEmpty
+              ? selectedNote.content.trim()
+              : selectedNote.label.trim());
+    final noteLowerCheck = selectedNote == null
+        ? ''
+        : removeVietnameseAccents(
+            '${selectedNote.label} ${selectedNote.content}',
+          ).toLowerCase();
+
+    final isZeroOrder =
+        forceZeroOrder ||
+        sampleAmount == '0' ||
+        (noteLowerCheck.isNotEmpty &&
+            (noteLowerCheck.contains('0d') ||
+                noteLowerCheck.contains('0 vnd') ||
+                noteLowerCheck.contains('0 d')));
+
+    final baseTemplate = template.trim();
+    final String rawMessage;
+    if (isZeroOrder) {
+      const base0 = 'Don hang 0 VND';
+      rawMessage = noteText.isNotEmpty ? '$base0 - $noteText' : base0;
+    } else {
+      final baseAmount = '$sampleAmount VND';
+      if (noteText.isNotEmpty) {
+        rawMessage = baseTemplate.isEmpty
+            ? '$baseAmount - $noteText'
+            : '$baseTemplate $baseAmount - $noteText';
+      } else {
+        rawMessage = baseTemplate.isEmpty
+            ? baseAmount
+            : '$baseTemplate $baseAmount';
+      }
+    }
+    return removeVietnameseAccents(rawMessage.trim());
+  }
+
+  static int segmentCount(String message) {
+    final len = message.length;
+    if (len <= 160) return 1;
+    return ((len - 1) ~/ 153) + 1;
   }
 }
 
@@ -1996,53 +2172,21 @@ class _SmsTemplateConfigWidgetState extends State<_SmsTemplateConfigWidget>
     super.dispose();
   }
 
-  String _removeVietnameseAccents(String str) {
-    const vietnameseMap = {
-      'a': 'aàáảãạăằắẳẵặâầấẩẫậ',
-      'A': 'AÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬ',
-      'd': 'dđ',
-      'D': 'DĐ',
-      'e': 'eèéẻẽẹêềếểễệ',
-      'E': 'EÈÉẺẼẸÊỀẾỂỄỆ',
-      'i': 'iìíỉĩị',
-      'I': 'IÌÍỈĨỊ',
-      'o': 'oòóỏõọôồốổỗộơờớởỡợ',
-      'O': 'OÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢ',
-      'u': 'uùúủũụưừứửữự',
-      'U': 'UÙÚỦŨỤƯỪỨỬỮỰ',
-      'y': 'yỳýỷỹỵ',
-      'Y': 'YỲÝỶỸỴ',
-    };
-    var result = str;
-    vietnameseMap.forEach((nonAccent, accents) {
-      for (int i = 0; i < accents.length; i++) {
-        result = result.replaceAll(accents[i], nonAccent);
-      }
-    });
-    return result;
-  }
-
   Widget _buildLiveSmsPreview() {
-    final selectedNote = (_previewSelectedNoteIndex != null &&
+    final SmsQuickNote? selectedNote = (_previewSelectedNoteIndex != null &&
             _previewSelectedNoteIndex! >= 0 &&
             _previewSelectedNoteIndex! < _quickNotes.length)
-        ? _quickNotes[_previewSelectedNoteIndex!].content
+        ? _quickNotes[_previewSelectedNoteIndex!]
         : (_previewSelectedNoteIndex == -1
-            ? ''
-            : (_quickNotes.isNotEmpty ? _quickNotes.first.content : ''));
+            ? null
+            : (_quickNotes.isNotEmpty ? _quickNotes.first : null));
 
-    final templateText = _controller.text.trim();
-    final parts = <String>[];
-    if (templateText.isNotEmpty) parts.add(templateText);
-    parts.add('250k');
-    if (selectedNote.trim().isNotEmpty) parts.add(selectedNote.trim());
-    final sampleText = parts.join(' ');
-
-    final previewSms = _removeVietnameseAccents(sampleText);
+    final previewSms = SmsPreviewFormatter.buildPreviewMessage(
+      template: _controller.text,
+      selectedNote: selectedNote,
+    );
     final charCount = previewSms.length;
-    final int smsCount = charCount == 0
-        ? 1
-        : (charCount <= 160 ? 1 : ((charCount - 1) ~/ 153) + 1);
+    final smsCount = SmsPreviewFormatter.segmentCount(previewSms);
     final isOver160 = charCount > 160;
 
     return Container(

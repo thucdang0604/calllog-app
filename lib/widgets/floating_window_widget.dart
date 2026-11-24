@@ -224,16 +224,18 @@ class _FloatingWindowWidgetState extends State<FloatingWindowWidget>
                     size: 16,
                   ),
                   const SizedBox(width: 8),
-                  Text(
-                    _isFloatingWindowVisible
-                        ? 'Đang hoạt động — Chạm bong bóng để mở công cụ'
-                        : 'Đã tắt',
-                    style: TextStyle(
-                      color: _isFloatingWindowVisible
-                          ? Colors.green[700]
-                          : Colors.grey[600],
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
+                  Expanded(
+                    child: Text(
+                      _isFloatingWindowVisible
+                          ? 'Đang hoạt động — Chạm bong bóng để mở công cụ'
+                          : 'Đã tắt',
+                      style: TextStyle(
+                        color: _isFloatingWindowVisible
+                            ? Colors.green[700]
+                            : Colors.grey[600],
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
                   ),
                 ],
@@ -241,7 +243,7 @@ class _FloatingWindowWidgetState extends State<FloatingWindowWidget>
             ),
 
             Container(
-              margin: const EdgeInsets.only(bottom: 10),
+              margin: const EdgeInsets.only(top: 10, bottom: 10),
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
                 color: Colors.blue.shade50,
@@ -260,28 +262,38 @@ class _FloatingWindowWidgetState extends State<FloatingWindowWidget>
                       style: TextStyle(fontSize: 11, color: Colors.blue[900]),
                     ),
                   ),
-                  const SizedBox(width: 4),
+                  const SizedBox(width: 6),
                   InkWell(
+                    borderRadius: BorderRadius.circular(6),
                     onTap: () async {
                       await PermissionService()
                           .openBatteryOptimizationSettings();
                       await _checkBatteryOptimization();
                     },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.blue[700],
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: const Text(
-                        'Cài đặt pin',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.white,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 38),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: Colors.blue[700],
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          child: Center(
+                            widthFactor: 1.0,
+                            heightFactor: 1.0,
+                            child: Text(
+                              'Cài đặt pin',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                     ),

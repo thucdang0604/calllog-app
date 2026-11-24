@@ -22,9 +22,11 @@ class _PaymentAccountSettingsScreenState
   List<_BankOption> _banks = [];
   _BankOption? _selectedBank;
   bool _loading = true;
+  bool _loadingBanks = false;
   bool _saving = false;
   bool _verified = false;
   bool _previewLoaded = false;
+  int _qrReloadToken = 0;
   String? _loadError;
 
   String get _qrUrl {
@@ -61,22 +63,87 @@ class _PaymentAccountSettingsScreenState
     });
   }
 
-  Future<void> _loadBanksAndAccount() async {
+  String _friendlyBankLoadError(Object error) {
+    if (error is SocketException) {
+      return 'Không có kết nối mạng để tải danh sách ngân hàng VietQR. '
+          'Bạn vẫn xem được tài khoản đã lưu trên máy.';
+    }
+    if (error is TimeoutException) {
+      return 'Kết nối tới máy chủ VietQR quá thời gian chờ. Vui lòng thử tải lại.';
+    }
+    return 'Chưa tải được danh sách ngân hàng từ VietQR. Vui lòng kiểm tra Internet rồi thử lại.';
+  }
+
+  Future<void> _loadBanksAndAccount({bool preserveInputs = false}) async {
+    String savedBin = _selectedBank?.bin ?? '';
+
+    if (!preserveInputs) {
+      try {
+        final saved = await _channel.invokeMapMethod<dynamic, dynamic>(
+          'getPaymentAccountSettings',
+        );
+        if (!mounted) return;
+        savedBin = saved?['bankBin']?.toString().trim() ?? '';
+        final savedBankName = saved?['bankName']?.toString().trim() ?? '';
+        final savedAccountNumber = saved?['accountNumber']?.toString() ?? '';
+        final savedAccountName = saved?['accountName']?.toString() ?? '';
+        final savedVerified = saved?['verified'] == true;
+        final fallbackBank = savedBin.isNotEmpty
+            ? _BankOption(
+                name: savedBankName.isNotEmpty
+                    ? savedBankName
+                    : 'Ngân hàng BIN $savedBin',
+                shortName: savedBankName.isNotEmpty ? savedBankName : savedBin,
+                bin: savedBin,
+              )
+            : null;
+        final hasLocalData =
+            fallbackBank != null ||
+            savedAccountNumber.trim().isNotEmpty ||
+            savedAccountName.trim().isNotEmpty;
+
+        setState(() {
+          if (fallbackBank != null) {
+            _selectedBank = fallbackBank;
+          }
+          _accountNumberController.text = savedAccountNumber;
+          _accountNameController.text = savedAccountName;
+          _verified = savedVerified;
+          if (hasLocalData) {
+            _loading = false;
+          }
+        });
+      } catch (_) {}
+    }
+
+    if (mounted) {
+      setState(() {
+        _loadingBanks = true;
+        _loadError = null;
+      });
+    }
+
     HttpClient? client;
     try {
       client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
       final request = await client
           .getUrl(Uri.https('api.vietqr.io', '/v2/banks'))
           .timeout(const Duration(seconds: 12));
+      request.followRedirects = false;
       final response = await request.close().timeout(
         const Duration(seconds: 12),
       );
-      final body = await response.transform(utf8.decoder).join();
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        await response.drain<void>();
+        throw const HttpException('Máy chủ danh sách ngân hàng trả lỗi.');
+      }
+      final body = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 12));
       client.close(force: true);
       client = null;
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw HttpException('Máy chủ danh sách ngân hàng trả lỗi.');
-      }
+
       final decoded = jsonDecode(body);
       final rawBanks = decoded is Map<String, dynamic> ? decoded['data'] : null;
       final banks = rawBanks is List
@@ -86,21 +153,17 @@ class _PaymentAccountSettingsScreenState
                 .where((bank) => bank.bin.isNotEmpty && bank.name.isNotEmpty)
                 .toList()
           : <_BankOption>[];
-      if (banks.isEmpty) throw const FormatException('Danh sách ngân hàng trống.');
+      if (banks.isEmpty) {
+        throw const FormatException('Danh sách ngân hàng trống.');
+      }
 
-      final saved = await _channel.invokeMapMethod<dynamic, dynamic>(
-        'getPaymentAccountSettings',
-      );
       if (!mounted) return;
-      final savedBin = saved?['bankBin']?.toString() ?? '';
+      final targetBin = _selectedBank?.bin ?? savedBin;
       setState(() {
         _banks = banks;
-        _selectedBank = _findBankByBin(banks, savedBin);
-        _accountNumberController.text =
-            saved?['accountNumber']?.toString() ?? '';
-        _accountNameController.text = saved?['accountName']?.toString() ?? '';
-        _verified = saved?['verified'] == true;
+        _selectedBank = _findBankByBin(banks, targetBin) ?? _selectedBank;
         _loading = false;
+        _loadingBanks = false;
         _loadError = null;
       });
     } catch (error) {
@@ -108,13 +171,17 @@ class _PaymentAccountSettingsScreenState
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _loadError = 'Không tải được ngân hàng: $error';
+        _loadingBanks = false;
+        _loadError = _friendlyBankLoadError(error);
       });
     }
   }
 
   Future<void> _chooseBank() async {
-    if (_banks.isEmpty) return;
+    if (_banks.isEmpty) {
+      await _loadBanksAndAccount(preserveInputs: true);
+      if (!mounted || _banks.isEmpty) return;
+    }
     final selected = await showModalBottomSheet<_BankOption>(
       context: context,
       isScrollControlled: true,
@@ -175,29 +242,42 @@ class _PaymentAccountSettingsScreenState
   @override
   Widget build(BuildContext context) {
     final qrUrl = _qrUrl;
+    final hasAnyAccountData =
+        _selectedBank != null ||
+        _accountNumberController.text.trim().isNotEmpty ||
+        _accountNameController.text.trim().isNotEmpty;
+
     return Scaffold(
       appBar: AppBar(title: const Text('Tài khoản nhận chuyển khoản')),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
-          : _loadError != null
+          : (_loadError != null && !hasAnyAccountData && _banks.isEmpty)
           ? Center(
               child: Padding(
                 padding: const EdgeInsets.all(24),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(_loadError!, textAlign: TextAlign.center),
+                    Icon(
+                      Icons.wifi_off_rounded,
+                      size: 44,
+                      color: Colors.orange.shade700,
+                    ),
                     const SizedBox(height: 12),
+                    Text(_loadError!, textAlign: TextAlign.center),
+                    const SizedBox(height: 14),
                     FilledButton.icon(
-                      onPressed: () {
-                        setState(() {
-                          _loading = true;
-                          _loadError = null;
-                        });
-                        _loadBanksAndAccount();
-                      },
+                      onPressed: _loadingBanks
+                          ? null
+                          : () {
+                              setState(() {
+                                _loading = true;
+                                _loadError = null;
+                              });
+                              _loadBanksAndAccount();
+                            },
                       icon: const Icon(Icons.refresh),
-                      label: const Text('Tải lại'),
+                      label: const Text('Thử tải lại'),
                     ),
                   ],
                 ),
@@ -206,17 +286,66 @@ class _PaymentAccountSettingsScreenState
           : ListView(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
               children: [
+                if (_loadError != null)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.shade50,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.amber.shade300),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.wifi_off_rounded,
+                          color: Colors.amber.shade900,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _loadError!,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: Colors.amber.shade900,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          onPressed: _loadingBanks
+                              ? null
+                              : () =>
+                                    _loadBanksAndAccount(preserveInputs: true),
+                          icon: const Icon(Icons.refresh, size: 16),
+                          label: const Text('Thử tải lại'),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            minimumSize: const Size(0, 36),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 const Text(
                   'QR dùng khi chia sẻ qua Zalo. Mã chỉ có ngân hàng và số tài khoản; khách tự nhập số tiền trong ứng dụng ngân hàng.',
                 ),
                 const SizedBox(height: 16),
                 OutlinedButton.icon(
-                  onPressed: _chooseBank,
+                  onPressed: _loadingBanks ? null : _chooseBank,
                   icon: const Icon(Icons.account_balance_outlined),
                   label: Text(
                     _selectedBank == null
-                        ? 'Chọn ngân hàng'
-                        : '${_selectedBank!.shortName} · ${_selectedBank!.name}',
+                        ? (_loadingBanks
+                              ? 'Đang tải danh sách ngân hàng...'
+                              : 'Chọn ngân hàng')
+                        : (_selectedBank!.shortName == _selectedBank!.name
+                              ? _selectedBank!.name
+                              : '${_selectedBank!.shortName} · ${_selectedBank!.name}'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -263,7 +392,7 @@ class _PaymentAccountSettingsScreenState
                                 )
                               : Image.network(
                                   qrUrl,
-                                  key: ValueKey(qrUrl),
+                                  key: ValueKey('$qrUrl#$_qrReloadToken'),
                                   fit: BoxFit.contain,
                                   frameBuilder:
                                       (context, child, frame, synchronous) {
@@ -283,8 +412,33 @@ class _PaymentAccountSettingsScreenState
                                               )
                                             : child;
                                       },
-                                  errorBuilder: (_, __, ___) => const Center(
-                                    child: Text('Không tải được ảnh QR.'),
+                                  errorBuilder: (_, __, ___) => Center(
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(12),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Text(
+                                            'Không tải được ảnh QR khi mất mạng.',
+                                            textAlign: TextAlign.center,
+                                          ),
+                                          const SizedBox(height: 8),
+                                          OutlinedButton.icon(
+                                            onPressed: () {
+                                              setState(() {
+                                                _previewLoaded = false;
+                                                _qrReloadToken++;
+                                              });
+                                            },
+                                            icon: const Icon(
+                                              Icons.refresh,
+                                              size: 16,
+                                            ),
+                                            label: const Text('Tải lại QR'),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
                                   ),
                                 ),
                         ),

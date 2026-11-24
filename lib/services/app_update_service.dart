@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,15 +11,96 @@ class AppUpdateService {
   static const _repository = 'thucdang0604/calllog-app';
   static const _lastCheckKey = 'app_update_last_check_ms';
   static const _pendingApkPathKey = 'app_update_pending_apk_path';
+  static const _pendingSha256Key = 'app_update_pending_sha256';
   static const _readyApkPathKey = 'app_update_ready_apk_path';
   static const _readyVersionKey = 'app_update_ready_version';
+  static const _readySha256Key = 'app_update_ready_sha256';
   static const _checkInterval = Duration(hours: 1);
   static const _platform = MethodChannel('call_log_manager_updates');
+
+  static const int maxApkDownloadBytes = 200 * 1024 * 1024; // 200 MiB
+  static const int maxReleaseMetadataBytes = 2 * 1024 * 1024; // 2 MiB
+  static const int maxDownloadRedirects = 5;
+
+  static final RegExp _safeVersionRegExp = RegExp(r'[^0-9.]');
+  static final RegExp _leadingVRegExp = RegExp(r'^[vV]');
+  static final RegExp _sha256HexRegExp = RegExp(r'^[0-9a-f]{64}$');
 
   bool _isChecking = false;
   bool _isDownloading = false;
   bool _isInstallingPending = false;
   bool _readyBannerShown = false;
+
+  static String? parseSha256Digest(Object? rawDigest) {
+    if (rawDigest is! String) return null;
+    final trimmed = rawDigest.trim();
+    if (trimmed.isEmpty) return null;
+    if (!trimmed.toLowerCase().startsWith('sha256:')) {
+      return null;
+    }
+    final hex = trimmed.substring(7).trim().toLowerCase();
+    if (!_sha256HexRegExp.hasMatch(hex)) {
+      throw const FormatException('Mã băm SHA-256 của APK không hợp lệ.');
+    }
+    return hex;
+  }
+
+  static ({String downloadUrl, String? sha256})? selectReleaseApkAsset(
+    List<dynamic> assets,
+  ) {
+    final apkAssets = <Map<dynamic, dynamic>>[];
+    Map<dynamic, dynamic>? exactMatch;
+
+    for (final asset in assets) {
+      if (asset is! Map) continue;
+      final name = asset['name'];
+      final url = asset['browser_download_url'];
+      if (name is! String || url is! String || url.trim().isEmpty) continue;
+      final normalizedName = name.trim().toLowerCase();
+      if (!normalizedName.endsWith('.apk')) continue;
+      apkAssets.add(asset);
+      if (normalizedName == 'calllog.apk') {
+        exactMatch ??= asset;
+      }
+    }
+
+    final chosen =
+        exactMatch ?? (apkAssets.length == 1 ? apkAssets.first : null);
+    if (chosen == null) return null;
+
+    final downloadUrl = (chosen['browser_download_url'] as String).trim();
+    final sha256 = parseSha256Digest(chosen['digest']);
+    return (downloadUrl: downloadUrl, sha256: sha256);
+  }
+
+  static bool isAllowedUpdateDownloadUri(Uri uri) {
+    if (!uri.hasAuthority || uri.host.isEmpty || uri.userInfo.isNotEmpty) {
+      return false;
+    }
+    if (uri.scheme.toLowerCase() != 'https') return false;
+    final host = uri.host.toLowerCase();
+    return host == 'github.com' || host.endsWith('.githubusercontent.com');
+  }
+
+  static Map<String, Object?> buildInstallArguments(
+    String apkPath, {
+    String? expectedSha256,
+  }) {
+    final cleanSha = expectedSha256?.trim();
+    return <String, Object?>{
+      'filePath': apkPath,
+      'path': apkPath,
+      if (cleanSha != null && cleanSha.isNotEmpty) 'expectedSha256': cleanSha,
+    };
+  }
+
+  static bool _isRedirectStatus(int statusCode) {
+    return statusCode == HttpStatus.movedPermanently ||
+        statusCode == HttpStatus.found ||
+        statusCode == HttpStatus.seeOther ||
+        statusCode == HttpStatus.temporaryRedirect ||
+        statusCode == HttpStatus.permanentRedirect;
+  }
 
   Future<void> checkForUpdate(
     BuildContext context, {
@@ -71,6 +153,8 @@ class AppUpdateService {
             ),
           )
           .timeout(const Duration(seconds: 6));
+      request.followRedirects = false;
+      request.maxRedirects = 0;
       request.headers
         ..set(HttpHeaders.acceptHeader, 'application/vnd.github+json')
         ..set(HttpHeaders.userAgentHeader, 'APP-NVPTTT');
@@ -79,14 +163,20 @@ class AppUpdateService {
         const Duration(seconds: 6),
       );
       if (response.statusCode != HttpStatus.ok) {
-        await response.drain<void>();
         throw HttpException('GitHub trả về mã ${response.statusCode}.');
       }
+      if (response.contentLength > maxReleaseMetadataBytes) {
+        throw const HttpException('Phản hồi GitHub vượt quá giới hạn.');
+      }
 
-      final responseBody = await response
-          .transform(utf8.decoder)
-          .join()
-          .timeout(const Duration(seconds: 6));
+      final metadataBytes = BytesBuilder(copy: false);
+      await for (final chunk in response.timeout(const Duration(seconds: 6))) {
+        if (metadataBytes.length + chunk.length > maxReleaseMetadataBytes) {
+          throw const HttpException('Phản hồi GitHub vượt quá giới hạn.');
+        }
+        metadataBytes.add(chunk);
+      }
+      final responseBody = utf8.decode(metadataBytes.takeBytes());
       final decoded = jsonDecode(responseBody);
       if (decoded is! Map<String, dynamic> ||
           decoded['draft'] == true ||
@@ -100,25 +190,17 @@ class AppUpdateService {
         throw const FormatException('Thiếu thông tin phiên bản hoặc APK.');
       }
 
-      String? downloadUrl;
-      for (final asset in assets) {
-        if (asset is Map &&
-            asset['name'] is String &&
-            (asset['name'] as String).toLowerCase().endsWith('.apk') &&
-            asset['browser_download_url'] is String) {
-          downloadUrl = asset['browser_download_url'] as String;
-          break;
-        }
-      }
-      final downloadUri = downloadUrl == null
+      final selectedAsset = selectReleaseApkAsset(assets);
+      final downloadUri = selectedAsset == null
           ? null
-          : Uri.tryParse(downloadUrl);
+          : Uri.tryParse(selectedAsset.downloadUrl);
       if (downloadUri == null ||
           downloadUri.scheme != 'https' ||
           downloadUri.host != 'github.com' ||
           !downloadUri.path.startsWith('/$_repository/releases/download/')) {
         throw const FormatException('Không tìm thấy APK cập nhật hợp lệ.');
       }
+      final expectedSha256 = selectedAsset?.sha256;
 
       final latestVersion = _versionParts(latestTag);
       final installedVersion = _versionParts(currentVersion);
@@ -159,7 +241,12 @@ class AppUpdateService {
               onPressed: () {
                 Navigator.of(dialogContext).pop();
                 unawaited(
-                  _downloadInBackground(context, downloadUri, latestTag),
+                  _downloadInBackground(
+                    context,
+                    downloadUri,
+                    latestTag,
+                    expectedSha256: expectedSha256,
+                  ),
                 );
               },
               icon: const Icon(Icons.download),
@@ -187,6 +274,12 @@ class AppUpdateService {
     try {
       final preferences = await SharedPreferences.getInstance();
       final apkPath = preferences.getString(_pendingApkPathKey);
+      final readyPath = preferences.getString(_readyApkPathKey);
+      if ((apkPath == null || apkPath.isEmpty) &&
+          (readyPath == null || readyPath.isEmpty)) {
+        return;
+      }
+
       if (apkPath == null || apkPath.isEmpty) {
         final currentVersion = await _platform.invokeMethod<String>(
           'getAppVersion',
@@ -201,13 +294,20 @@ class AppUpdateService {
         return;
       }
 
+      final pendingSha256 =
+          preferences.getString(_pendingSha256Key) ??
+          preferences.getString(_readySha256Key);
       final canInstall = await _platform.invokeMethod<bool>('canInstallApk');
       if (canInstall != true) {
         if (context.mounted) {
-          final readyPath = preferences.getString(_readyApkPathKey);
           final readyVersion = preferences.getString(_readyVersionKey);
           if (readyPath != null && readyVersion != null) {
-            _showReadyBanner(context, readyPath, readyVersion);
+            _showReadyBanner(
+              context,
+              readyPath,
+              readyVersion,
+              expectedSha256: preferences.getString(_readySha256Key),
+            );
             _showMessage(
               context,
               'Cho phép Delivery Support cài ứng dụng rồi quay lại để tiếp tục.',
@@ -221,11 +321,13 @@ class AppUpdateService {
         }
         return;
       }
-      final started = await _platform.invokeMethod<bool>('installUpdateApk', {
-        'path': apkPath,
-      });
+      final started = await _platform.invokeMethod<bool>(
+        'installUpdateApk',
+        buildInstallArguments(apkPath, expectedSha256: pendingSha256),
+      );
       if (started == true) {
         await preferences.remove(_pendingApkPathKey);
+        await preferences.remove(_pendingSha256Key);
       } else if (context.mounted) {
         _showMessage(context, 'Không mở được trình cài đặt Android.');
       }
@@ -241,8 +343,9 @@ class AppUpdateService {
   Future<void> _downloadInBackground(
     BuildContext context,
     Uri downloadUri,
-    String version,
-  ) async {
+    String version, {
+    String? expectedSha256,
+  }) async {
     if (_isDownloading) return;
     _isDownloading = true;
     if (context.mounted) {
@@ -257,7 +360,19 @@ class AppUpdateService {
       final preferences = await SharedPreferences.getInstance();
       await preferences.setString(_readyApkPathKey, apkPath);
       await preferences.setString(_readyVersionKey, version);
-      if (context.mounted) _showReadyBanner(context, apkPath, version);
+      if (expectedSha256 != null && expectedSha256.isNotEmpty) {
+        await preferences.setString(_readySha256Key, expectedSha256);
+      } else {
+        await preferences.remove(_readySha256Key);
+      }
+      if (context.mounted) {
+        _showReadyBanner(
+          context,
+          apkPath,
+          version,
+          expectedSha256: expectedSha256,
+        );
+      }
     } catch (_) {
       if (context.mounted) {
         _showMessage(
@@ -271,12 +386,16 @@ class AppUpdateService {
   }
 
   Future<String> _downloadApk(Uri downloadUri, String version) async {
-    final safeVersion = version.replaceAll(RegExp(r'[^0-9.]'), '_');
+    final safeVersion = version.replaceAll(_safeVersionRegExp, '_');
     final apkPath = await _platform.invokeMethod<String>('getUpdateApkPath', {
       'version': safeVersion,
     });
     if (apkPath == null || apkPath.isEmpty) {
       throw const FileSystemException('Không tạo được tệp APK cập nhật.');
+    }
+
+    if (!isAllowedUpdateDownloadUri(downloadUri)) {
+      throw const HttpException('Địa chỉ tải APK cập nhật không hợp lệ.');
     }
 
     final apkFile = File(apkPath);
@@ -288,16 +407,52 @@ class AppUpdateService {
       ..connectionTimeout = const Duration(seconds: 20)
       ..userAgent = 'APP-NVPTTT';
     try {
-      final request = await client
-          .getUrl(downloadUri)
-          .timeout(const Duration(seconds: 30));
-      request.headers.set(HttpHeaders.acceptHeader, 'application/octet-stream');
-      final response = await request.close().timeout(
-        const Duration(seconds: 30),
-      );
+      var currentUri = downloadUri;
+      late HttpClientResponse response;
+      for (var redirectCount = 0; ; redirectCount++) {
+        final request = await client
+            .getUrl(currentUri)
+            .timeout(const Duration(seconds: 30));
+        request.followRedirects = false;
+        request.maxRedirects = 0;
+        request.headers.set(
+          HttpHeaders.acceptHeader,
+          'application/octet-stream',
+        );
+        final currentResponse = await request.close().timeout(
+          const Duration(seconds: 30),
+        );
+        if (_isRedirectStatus(currentResponse.statusCode)) {
+          final location = currentResponse.headers.value(
+            HttpHeaders.locationHeader,
+          );
+          await currentResponse.drain<void>();
+          if (redirectCount >= maxDownloadRedirects) {
+            throw const HttpException('Quá số lần chuyển hướng khi tải APK.');
+          }
+          if (location == null || location.trim().isEmpty) {
+            throw const HttpException(
+              'Thiếu địa chỉ chuyển hướng khi tải APK.',
+            );
+          }
+          final nextUri = currentUri.resolve(location.trim());
+          if (!isAllowedUpdateDownloadUri(nextUri)) {
+            throw const HttpException(
+              'Địa chỉ tải APK chuyển hướng không an toàn.',
+            );
+          }
+          currentUri = nextUri;
+          continue;
+        }
+        response = currentResponse;
+        break;
+      }
+
       if (response.statusCode != HttpStatus.ok) {
-        await response.drain<void>();
         throw HttpException('Máy chủ tải APK trả về ${response.statusCode}.');
+      }
+      if (response.contentLength > maxApkDownloadBytes) {
+        throw const FileSystemException('Tệp APK vượt quá giới hạn 200 MB.');
       }
 
       final totalBytes = response.contentLength > 0
@@ -315,8 +470,13 @@ class AppUpdateService {
             eventSink.close();
           },
         )) {
-          sink.add(chunk);
           receivedBytes += chunk.length;
+          if (receivedBytes > maxApkDownloadBytes) {
+            throw const FileSystemException(
+              'Tệp APK vượt quá giới hạn 200 MB.',
+            );
+          }
+          sink.add(chunk);
         }
         await sink.flush();
       } finally {
@@ -338,14 +498,29 @@ class AppUpdateService {
     }
   }
 
-  Future<void> _installReadyApk(BuildContext context, String apkPath) async {
+  Future<void> _installReadyApk(
+    BuildContext context,
+    String apkPath, {
+    String? expectedSha256,
+  }) async {
     try {
       final preferences = await SharedPreferences.getInstance();
+      final effectiveSha256 =
+          expectedSha256 ?? preferences.getString(_readySha256Key);
       await preferences.setString(_pendingApkPathKey, apkPath);
-      final started = await _platform.invokeMethod<bool>('installUpdateApk', {
-        'path': apkPath,
-      });
-      if (started == true) await preferences.remove(_pendingApkPathKey);
+      if (effectiveSha256 != null && effectiveSha256.isNotEmpty) {
+        await preferences.setString(_pendingSha256Key, effectiveSha256);
+      } else {
+        await preferences.remove(_pendingSha256Key);
+      }
+      final started = await _platform.invokeMethod<bool>(
+        'installUpdateApk',
+        buildInstallArguments(apkPath, expectedSha256: effectiveSha256),
+      );
+      if (started == true) {
+        await preferences.remove(_pendingApkPathKey);
+        await preferences.remove(_pendingSha256Key);
+      }
 
       if (context.mounted) {
         _showMessage(
@@ -379,14 +554,27 @@ class AppUpdateService {
         !await File(apkPath).exists()) {
       await preferences.remove(_readyApkPathKey);
       await preferences.remove(_readyVersionKey);
+      await preferences.remove(_readySha256Key);
       return false;
     }
 
-    if (context.mounted) _showReadyBanner(context, apkPath, version);
+    if (context.mounted) {
+      _showReadyBanner(
+        context,
+        apkPath,
+        version,
+        expectedSha256: preferences.getString(_readySha256Key),
+      );
+    }
     return true;
   }
 
-  void _showReadyBanner(BuildContext context, String apkPath, String version) {
+  void _showReadyBanner(
+    BuildContext context,
+    String apkPath,
+    String version, {
+    String? expectedSha256,
+  }) {
     if (_readyBannerShown) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
@@ -408,7 +596,13 @@ class AppUpdateService {
             onPressed: () {
               _readyBannerShown = false;
               messenger.hideCurrentMaterialBanner();
-              unawaited(_installReadyApk(context, apkPath));
+              unawaited(
+                _installReadyApk(
+                  context,
+                  apkPath,
+                  expectedSha256: expectedSha256,
+                ),
+              );
             },
             child: const Text('Cài đặt'),
           ),
@@ -426,7 +620,7 @@ class AppUpdateService {
   static List<int>? _versionParts(String value) {
     final normalized = value
         .trim()
-        .replaceFirst(RegExp(r'^[vV]'), '')
+        .replaceFirst(_leadingVRegExp, '')
         .split('+')
         .first;
     final parts = normalized.split('.');
@@ -454,5 +648,5 @@ class AppUpdateService {
   }
 
   static String _displayVersion(String version) =>
-      version.trim().replaceFirst(RegExp(r'^[vV]'), '').split('+').first;
+      version.trim().replaceFirst(_leadingVRegExp, '').split('+').first;
 }

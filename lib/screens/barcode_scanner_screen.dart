@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +8,19 @@ import '../services/barcode_scanner_service.dart';
 
 enum _BarcodeSectionTab { today, shared, archive }
 
+class _PendingBarcodeDelete {
+  final ScannedBarcodeItem item;
+  final int index;
+  final Timer timer;
+  bool finalized = false;
+
+  _PendingBarcodeDelete({
+    required this.item,
+    required this.index,
+    required this.timer,
+  });
+}
+
 class BarcodeScannerScreen extends StatefulWidget {
   const BarcodeScannerScreen({super.key});
 
@@ -15,7 +29,19 @@ class BarcodeScannerScreen extends StatefulWidget {
 }
 
 class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
+  final TextEditingController _searchController = TextEditingController();
   List<ScannedBarcodeItem> _items = [];
+  int _itemsVersion = 0;
+  int? _cachedPartitionVersion;
+  String? _cachedPartitionDateKey;
+  ({
+    List<ScannedBarcodeItem> today,
+    List<ScannedBarcodeItem> shared,
+    List<ScannedBarcodeItem> archive,
+    List<BarcodeArchiveGroup> archiveGroups,
+  })? _cachedPartition;
+  _PendingBarcodeDelete? _pendingDelete;
+
   bool _isLoading = true;
   String _searchQuery = '';
   String _selectedFilter = 'all'; // 'all', 'qr', 'barcode'
@@ -32,15 +58,56 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
     _loadData();
   }
 
+  @override
+  void dispose() {
+    if (_pendingDelete != null) {
+      unawaited(_finalizePendingDelete(_pendingDelete!));
+    }
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  ({
+    List<ScannedBarcodeItem> today,
+    List<ScannedBarcodeItem> shared,
+    List<ScannedBarcodeItem> archive,
+    List<BarcodeArchiveGroup> archiveGroups,
+  }) _getPartitionedItems() {
+    final now = DateTime.now();
+    final dateKey = '${now.year}-${now.month}-${now.day}';
+    if (_cachedPartition != null &&
+        _cachedPartitionVersion == _itemsVersion &&
+        _cachedPartitionDateKey == dateKey) {
+      return _cachedPartition!;
+    }
+    final computed = BarcodeScannerService.partitionByDay(_items, now: now);
+    _cachedPartition = computed;
+    _cachedPartitionVersion = _itemsVersion;
+    _cachedPartitionDateKey = dateKey;
+    return computed;
+  }
+
+  Future<void> _finalizePendingDelete(_PendingBarcodeDelete pending) async {
+    if (pending.finalized) return;
+    pending.finalized = true;
+    pending.timer.cancel();
+    if (identical(_pendingDelete, pending)) {
+      _pendingDelete = null;
+    }
+    await BarcodeScannerService.deleteImageFile(pending.item.imagePath);
+  }
+
   Future<void> _loadData() async {
     final list = await BarcodeScannerService.loadHistory();
     if (!mounted) return;
-    final partitioned = BarcodeScannerService.partitionByDay(list);
     setState(() {
       _items = list;
+      _itemsVersion++;
       _isLoading = false;
-      _selectedIds.removeWhere((id) => !list.any((e) => e.id == id));
+      final itemIds = list.map((e) => e.id).toSet();
+      _selectedIds.removeWhere((id) => !itemIds.contains(id));
       if (_selectedIds.isEmpty) _isSelectionMode = false;
+      final partitioned = _getPartitionedItems();
       if (_expandedArchiveDates.isEmpty && partitioned.archiveGroups.isNotEmpty) {
         _expandedArchiveDates.add(partitioned.archiveGroups.first.dateKey);
       }
@@ -48,7 +115,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
   }
 
   Future<void> _startScanning() async {
-    final prePartition = BarcodeScannerService.partitionByDay(_items);
+    final prePartition = _getPartitionedItems();
     final scannedBatch = await BarcodeScannerService.openScanner(
       existingPendingCodes:
           prePartition.today.map((e) => e.code).toSet().toList(),
@@ -56,11 +123,15 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
           prePartition.shared.map((e) => e.code).toSet().toList(),
     );
     if (scannedBatch.isEmpty) {
-      await _loadData();
+      if (_isLoading) {
+        await _loadData();
+      }
       return;
     }
 
-    final currentHistory = await BarcodeScannerService.loadHistory();
+    final currentHistory = _isLoading
+        ? await BarcodeScannerService.loadHistory()
+        : List<ScannedBarcodeItem>.from(_items);
     final classified = BarcodeScannerService.classifyScannedBatch(
       scannedBatch,
       currentHistory,
@@ -101,12 +172,13 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
     );
     if (!mounted) return;
 
-    final postPartition = BarcodeScannerService.partitionByDay(updated);
     setState(() {
       _items = updated;
+      _itemsVersion++;
       _activeTab = _BarcodeSectionTab.today;
       _isSelectionMode = false;
       _selectedIds.clear();
+      final postPartition = _getPartitionedItems();
       if (_expandedArchiveDates.isEmpty &&
           postPartition.archiveGroups.isNotEmpty) {
         _expandedArchiveDates.add(postPartition.archiveGroups.first.dateKey);
@@ -323,6 +395,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
     );
     setState(() {
       _items = updated;
+      _itemsVersion++;
       if (exitSelection) {
         _isSelectionMode = false;
         _selectedIds.clear();
@@ -447,13 +520,72 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
   }
 
   Future<void> _deleteItem(ScannedBarcodeItem item) async {
+    if (_pendingDelete != null) {
+      unawaited(_finalizePendingDelete(_pendingDelete!));
+    }
+    final removedIndex = _items.indexWhere((e) => e.id == item.id);
+    if (removedIndex < 0) return;
+
     setState(() {
-      _items.removeWhere((e) => e.id == item.id);
+      _items.removeAt(removedIndex);
+      _itemsVersion++;
       _selectedIds.remove(item.id);
       if (_selectedIds.isEmpty) _isSelectionMode = false;
     });
-    await BarcodeScannerService.deleteImageFile(item.imagePath);
     await BarcodeScannerService.saveHistory(_items);
+
+    if (!mounted) {
+      await BarcodeScannerService.deleteImageFile(item.imagePath);
+      return;
+    }
+
+    late final _PendingBarcodeDelete pending;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    final timer = Timer(const Duration(seconds: 4), () {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+      }
+      unawaited(_finalizePendingDelete(pending));
+    });
+    pending = _PendingBarcodeDelete(
+      item: item,
+      index: removedIndex,
+      timer: timer,
+    );
+    _pendingDelete = pending;
+
+    final controller = messenger.showSnackBar(
+      SnackBar(
+        content: Text('Đã xóa mã ${item.code}'),
+        duration: const Duration(seconds: 4),
+        action: SnackBarAction(
+          label: 'Hoàn tác',
+          onPressed: () async {
+            if (pending.finalized) return;
+            pending.finalized = true;
+            pending.timer.cancel();
+            if (identical(_pendingDelete, pending)) {
+              _pendingDelete = null;
+            }
+            if (!mounted) return;
+            setState(() {
+              final insertAt = pending.index.clamp(0, _items.length);
+              _items.insert(insertAt, pending.item);
+              _itemsVersion++;
+            });
+            await BarcodeScannerService.saveHistory(_items);
+          },
+        ),
+      ),
+    );
+    unawaited(
+      controller.closed.then((reason) {
+        if (reason != SnackBarClosedReason.action) {
+          unawaited(_finalizePendingDelete(pending));
+        }
+      }),
+    );
   }
 
   Future<void> _deleteItemsBatch(
@@ -489,6 +621,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
     final deleteIds = targets.map((e) => e.id).toSet();
     setState(() {
       _items.removeWhere((e) => deleteIds.contains(e.id));
+      _itemsVersion++;
       _selectedIds.removeWhere(deleteIds.contains);
       if (_selectedIds.isEmpty) _isSelectionMode = false;
     });
@@ -802,6 +935,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
                 if (!mounted) return;
                 setState(() {
                   _items.insert(0, newItem);
+                  _itemsVersion++;
                   _activeTab = _BarcodeSectionTab.today;
                 });
                 await BarcodeScannerService.saveHistory(_items);
@@ -851,23 +985,14 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
             _buildLeadingThumbnail(item, isQr),
           ],
         ),
-        title: _isSelectionMode
-            ? Text(
-                item.code,
-                style: const TextStyle(
-                  fontFamily: 'monospace',
-                  fontWeight: FontWeight.bold,
-                  fontSize: 14.5,
-                ),
-              )
-            : SelectableText(
-                item.code,
-                style: const TextStyle(
-                  fontFamily: 'monospace',
-                  fontWeight: FontWeight.bold,
-                  fontSize: 14.5,
-                ),
-              ),
+        title: Text(
+          item.code,
+          style: const TextStyle(
+            fontFamily: 'monospace',
+            fontWeight: FontWeight.bold,
+            fontSize: 14.5,
+          ),
+        ),
         subtitle: Padding(
           padding: const EdgeInsets.only(top: 4),
           child: Wrap(
@@ -1113,7 +1238,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final partitioned = BarcodeScannerService.partitionByDay(_items);
+    final partitioned = _getPartitionedItems();
     final tabSource = switch (_activeTab) {
       _BarcodeSectionTab.today => partitioned.today,
       _BarcodeSectionTab.shared => partitioned.shared,
@@ -1121,19 +1246,33 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
     };
 
     final filteredVisible = _applySearchAndTypeFilter(tabSource);
-    final visibleArchiveGroups = _activeTab == _BarcodeSectionTab.archive
-        ? BarcodeScannerService.partitionByDay(
-            filteredVisible,
-            // Dùng ngày hôm nay làm mốc: mọi item ở đây đều nằm trong mục Lưu trữ
-          ).archiveGroups
-        : const <BarcodeArchiveGroup>[];
+    final hasFilter =
+        _selectedFilter != 'all' || _searchQuery.trim().isNotEmpty;
+    final visibleArchiveGroups = _activeTab != _BarcodeSectionTab.archive
+        ? const <BarcodeArchiveGroup>[]
+        : !hasFilter
+            ? partitioned.archiveGroups
+            : partitioned.archiveGroups
+                .map((group) {
+                  final matchingItems = _applySearchAndTypeFilter(group.items);
+                  if (matchingItems.isEmpty) return null;
+                  return BarcodeArchiveGroup(
+                    dateKey: group.dateKey,
+                    date: group.date,
+                    label: group.label,
+                    items: matchingItems,
+                  );
+                })
+                .whereType<BarcodeArchiveGroup>()
+                .toList();
 
     final tabTotalCount = tabSource.length;
     final tabQrCount = tabSource.where((e) => e.isQrCode).length;
     final tabBarcodeCount = tabTotalCount - tabQrCount;
 
-    final selectedItems =
-        _items.where((e) => _selectedIds.contains(e.id)).toList();
+    final selectedItems = _selectedIds.isEmpty
+        ? const <ScannedBarcodeItem>[]
+        : _items.where((e) => _selectedIds.contains(e.id)).toList();
 
     return Scaffold(
       appBar: AppBar(
@@ -1366,6 +1505,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
                     children: [
                       Expanded(
                         child: TextField(
+                          controller: _searchController,
                           decoration: InputDecoration(
                             hintText: switch (_activeTab) {
                               _BarcodeSectionTab.today => 'Tìm mã hôm nay...',
@@ -1389,8 +1529,10 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
                             suffixIcon: _searchQuery.isNotEmpty
                                 ? IconButton(
                                     icon: const Icon(Icons.clear, size: 18),
-                                    onPressed: () =>
-                                        setState(() => _searchQuery = ''),
+                                    onPressed: () {
+                                      _searchController.clear();
+                                      setState(() => _searchQuery = '');
+                                    },
                                   )
                                 : null,
                           ),
