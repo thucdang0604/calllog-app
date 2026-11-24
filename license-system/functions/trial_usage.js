@@ -4,10 +4,10 @@ async function syncTrialUsage({ db, deviceId, reportedUsed = 0 }) {
   const usageRef = db.collection('trialUsage').doc(deviceId);
   const claimed = Math.max(0, Math.min(10, Math.trunc(Number(reportedUsed) || 0)));
   const snapshot = await usageRef.get();
-  return snapshot.exists ? Math.max(0, Number(snapshot.get('used') || 0)) : claimed;
+  return snapshot.exists ? Math.max(0, Math.min(10, Math.trunc(Number(snapshot.get('used') || 0)))) : claimed;
 }
 
-async function consumeTrialUsage({ db, deviceId, requestId, maxTrialCount, reportedUsed = 0, now = Date.now() }) {
+async function consumeTrialUsage({ db, deviceId, requestId, maxTrialCount, reportedUsed: _reportedUsed = 0, now = Date.now() }) {
   const requestRef = db.collection('trialConsumptions').doc(requestId);
   const usageRef = db.collection('trialUsage').doc(deviceId);
   const licenseRef = db.collection('licenses').doc(deviceId);
@@ -25,19 +25,20 @@ async function consumeTrialUsage({ db, deviceId, requestId, maxTrialCount, repor
       return { status: previous.status, trialUsed: previous.trialUsed, license, reused: true };
     }
 
-    const storedUsed = Math.max(0, Math.trunc(Number(usageSnapshot.exists ? usageSnapshot.get('used') || 0 : 0)));
-    const claimedUsed = Math.max(0, Math.min(maxTrialCount, Math.trunc(Number(reportedUsed) || 0)));
-    const trialUsed = Math.max(storedUsed, claimedUsed);
+    const storedUsed = Math.max(
+      0,
+      Math.min(maxTrialCount, Math.trunc(Number(usageSnapshot.exists ? usageSnapshot.get('used') || 0 : 0))),
+    );
     const licenseActive = license?.status === 'active' &&
       (license.expiresAt == null || license.expiresAt > now);
-    if (licenseActive || trialUsed >= maxTrialCount) {
-      if (!usageSnapshot.exists || trialUsed > storedUsed) {
-        transaction.set(usageRef, { deviceId, used: trialUsed, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    if (licenseActive || storedUsed >= maxTrialCount) {
+      if (!usageSnapshot.exists) {
+        transaction.set(usageRef, { deviceId, used: storedUsed, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
       }
-      return { status: licenseActive ? 'licensed' : 'exhausted', trialUsed, license };
+      return { status: licenseActive ? 'licensed' : 'exhausted', trialUsed: storedUsed, license };
     }
 
-    const nextTrialUsed = trialUsed + 1;
+    const nextTrialUsed = Math.min(maxTrialCount, storedUsed + 1);
     transaction.create(requestRef, {
       deviceId,
       status: 'consumed',
