@@ -8,7 +8,7 @@ import '../services/app_settings_service.dart';
 import '../services/call_recording_service.dart';
 import '../widgets/pinned_sliver_header.dart';
 
-enum _CallFilter { all, incoming, outgoing }
+enum _CallFilter { all, incoming, outgoing, pinned }
 
 class CallRecordingsScreen extends StatefulWidget {
   const CallRecordingsScreen({super.key});
@@ -243,9 +243,10 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
     return _recordings.where((item) {
       if (_filter == _CallFilter.incoming && !item.isIncoming) return false;
       if (_filter == _CallFilter.outgoing && !item.isOutgoing) return false;
+      if (_filter == _CallFilter.pinned && !item.isPinned) return false;
       if (q.isNotEmpty) {
         final haystack =
-            '${item.contactName} ${item.phoneNumber} ${item.formattedDateTime}'
+            '${item.contactName} ${item.phoneNumber} ${item.formattedDateTime} ${item.note}'
                 .toLowerCase();
         if (!haystack.contains(q)) return false;
       }
@@ -314,13 +315,160 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
     }
   }
 
+  Future<void> _togglePin(CallRecordingItem item) async {
+    final nextPinned = !item.isPinned;
+    try {
+      final updated = await CallRecordingService.setPinned(item.id, nextPinned);
+      if (!mounted) return;
+      if (!updated) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: const Text('Không cập nhật được trạng thái ghim'),
+              backgroundColor: Colors.orange[800],
+            ),
+          );
+        return;
+      }
+      setState(() {
+        _recordings = _recordings
+            .map(
+              (entry) => entry.id == item.id
+                  ? entry.copyWith(isPinned: nextPinned)
+                  : entry,
+            )
+            .toList(growable: false);
+      });
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              nextPinned
+                  ? 'Đã ghim — miễn tự xóa sau 30 ngày'
+                  : 'Đã bỏ ghim',
+            ),
+            backgroundColor:
+                nextPinned ? Colors.amber[800] : Colors.blueGrey[700],
+          ),
+        );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('Không cập nhật được trạng thái ghim: $e'),
+            backgroundColor: Colors.red[700],
+          ),
+        );
+    }
+  }
+
+  Future<void> _editNote(CallRecordingItem item) async {
+    final nextNote = await showDialog<String>(
+      context: context,
+      builder: (_) => _RecordingNoteEditorDialog(
+        title: item.displayTitle,
+        initialNote: item.note,
+      ),
+    );
+    if (nextNote == null || !mounted) return;
+    final normalized = CallRecordingItem.normalizeNote(nextNote);
+    try {
+      final updated = await CallRecordingService.setNote(item.id, normalized);
+      if (!mounted) return;
+      if (!updated) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: const Text('Không lưu được ghi chú'),
+              backgroundColor: Colors.orange[800],
+            ),
+          );
+        return;
+      }
+      setState(() {
+        _recordings = _recordings
+            .map(
+              (entry) => entry.id == item.id
+                  ? entry.copyWith(note: normalized)
+                  : entry,
+            )
+            .toList(growable: false);
+      });
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              normalized.isEmpty ? 'Đã xóa ghi chú' : 'Đã lưu ghi chú',
+            ),
+            backgroundColor:
+                normalized.isEmpty ? Colors.blueGrey[700] : Colors.green[700],
+          ),
+        );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('Không lưu được ghi chú: $e'),
+            backgroundColor: Colors.red[700],
+          ),
+        );
+    }
+  }
+
   Future<void> _deleteSingle(CallRecordingItem item) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Xóa file ghi âm?'),
-        content: Text(
-          'Xóa ghi âm cuộc gọi "${item.displayTitle}" lúc ${item.formattedDateTime}?',
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Xóa ghi âm cuộc gọi "${item.displayTitle}" lúc ${item.formattedDateTime}?',
+            ),
+            if (item.isPinned) ...[
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.amber[50],
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.amber[400]!),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      size: 18,
+                      color: Colors.amber[900],
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'File này đang được ghim giữ (miễn tự xóa 30 ngày). Bạn vẫn chắc chắn muốn xóa vĩnh viễn?',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.amber[900],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
         ),
         actions: [
           TextButton(
@@ -347,11 +495,53 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
   Future<void> _deleteSelected() async {
     if (_selectedIds.isEmpty) return;
     final count = _selectedIds.length;
+    final pinnedSelectedCount = _recordings
+        .where((item) => _selectedIds.contains(item.id) && item.isPinned)
+        .length;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Xóa nhiều file ghi âm'),
-        content: Text('Xác nhận xóa $count file ghi âm đã chọn?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Xác nhận xóa $count file ghi âm đã chọn?'),
+            if (pinnedSelectedCount > 0) ...[
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.amber[50],
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.amber[400]!),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      size: 18,
+                      color: Colors.amber[900],
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Trong đó có $pinnedSelectedCount file đang được ghim giữ.',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.amber[900],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -384,11 +574,12 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
   Future<void> _showDeleteByDateSheet() async {
     await showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
       builder: (sheetCtx) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -400,7 +591,7 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
               ),
               const SizedBox(height: 4),
               Text(
-                'Ngoài cơ chế tự động dọn file quá 30 ngày, bạn có thể chọn ngày để dọn nhanh bộ nhớ.',
+                'Ngoài cơ chế tự động dọn file quá 30 ngày, bạn có thể chọn ngày để dọn nhanh bộ nhớ. Các file đã ghim sẽ được giữ lại.',
                 style: TextStyle(fontSize: 13, color: Colors.grey[700]),
               ),
               const SizedBox(height: 12),
@@ -411,7 +602,7 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                 ),
                 title: const Text('Xóa các file trong 1 ngày cụ thể'),
                 subtitle: const Text(
-                  'Chọn một ngày để xóa toàn bộ cuộc gọi đã ghi âm trong ngày đó',
+                  'Chọn một ngày để xóa các cuộc gọi chưa ghim trong ngày đó',
                 ),
                 onTap: () {
                   Navigator.of(sheetCtx).pop();
@@ -425,7 +616,7 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                 ),
                 title: const Text('Xóa từ 1 ngày trở về trước'),
                 subtitle: const Text(
-                  'Xóa toàn bộ ghi âm cũ tính từ cuối ngày được chọn trở về trước',
+                  'Xóa các ghi âm cũ chưa ghim tính từ cuối ngày được chọn trở về trước',
                 ),
                 onTap: () {
                   Navigator.of(sheetCtx).pop();
@@ -463,15 +654,17 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
       999,
     ).millisecondsSinceEpoch;
 
-    final matchingCount = _recordings.where((item) {
+    final matchingItems = _recordings.where((item) {
       if (beforeDate) return item.startedAtMs <= dayEnd;
       return item.startedAtMs >= dayStart && item.startedAtMs <= dayEnd;
-    }).length;
+    }).toList();
+    final deletableCount = matchingItems.where((item) => !item.isPinned).length;
+    final pinnedCount = matchingItems.length - deletableCount;
 
     final dateLabel =
         '${picked.day.toString().padLeft(2, '0')}/${picked.month.toString().padLeft(2, '0')}/${picked.year}';
 
-    if (matchingCount == 0) {
+    if (matchingItems.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -479,6 +672,18 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                 ? 'Không có file ghi âm nào từ $dateLabel trở về trước'
                 : 'Không có file ghi âm nào trong ngày $dateLabel',
           ),
+        ),
+      );
+      return;
+    }
+
+    if (deletableCount == 0 && pinnedCount > 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Chỉ có $pinnedCount file đã ghim trong khoảng này — các file đã ghim sẽ được giữ lại.',
+          ),
+          backgroundColor: Colors.amber[800],
         ),
       );
       return;
@@ -492,8 +697,43 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
               ? 'Xóa từ $dateLabel trở về trước?'
               : 'Xóa ghi âm ngày $dateLabel?',
         ),
-        content: Text(
-          'Sẽ xóa vĩnh viễn $matchingCount file ghi âm khớp điều kiện này. Thao tác không thể hoàn tác.',
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Sẽ xóa vĩnh viễn $deletableCount file ghi âm khớp điều kiện này. Thao tác không thể hoàn tác.',
+            ),
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.amber[50],
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.amber[300]!),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.push_pin, size: 17, color: Colors.amber[900]),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      pinnedCount > 0
+                          ? 'Các file đã ghim sẽ được giữ lại ($pinnedCount file đã ghim trong khoảng này sẽ không bị xóa).'
+                          : 'Các file đã ghim sẽ được giữ lại.',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.amber[900],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
         actions: [
           TextButton(
@@ -503,7 +743,7 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: Colors.red[700]),
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text('Xóa ($matchingCount)'),
+            child: Text('Xóa ($deletableCount)'),
           ),
         ],
       ),
@@ -595,6 +835,7 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
     );
     final incomingCount = _recordings.where((e) => e.isIncoming).length;
     final outgoingCount = _recordings.where((e) => e.isOutgoing).length;
+    final pinnedCount = _recordings.where((e) => e.isPinned).length;
 
     return Scaffold(
       appBar: AppBar(
@@ -678,6 +919,7 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                             totalBytes: totalBytes,
                             incomingCount: incomingCount,
                             outgoingCount: outgoingCount,
+                            pinnedCount: pinnedCount,
                           ),
                         ),
                         SliverPersistentHeader(
@@ -1027,7 +1269,7 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
       controller: _searchController,
       onChanged: (value) => setState(() => _searchQuery = value),
       decoration: InputDecoration(
-        hintText: 'Tìm theo tên danh bạ, số điện thoại, ngày...',
+        hintText: 'Tìm theo tên, số điện thoại, ghi chú, ngày...',
         prefixIcon: const Icon(Icons.search, size: 20),
         suffixIcon: _searchQuery.isEmpty
             ? null
@@ -1053,6 +1295,7 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
     required int totalBytes,
     required int incomingCount,
     required int outgoingCount,
+    required int pinnedCount,
   }) {
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
@@ -1136,24 +1379,57 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                 ChoiceChip(
                   visualDensity: VisualDensity.compact,
                   materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  label: Text('Tất cả ($totalCount)'),
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  label: Text(
+                    'Tất cả ($totalCount)',
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
                   selected: _filter == _CallFilter.all,
                   onSelected: (_) => setState(() => _filter = _CallFilter.all),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 ChoiceChip(
                   visualDensity: VisualDensity.compact,
                   materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  label: Text('Cuộc gọi đến ($incomingCount)'),
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  avatar: Icon(
+                    Icons.push_pin,
+                    size: 14,
+                    color: _filter == _CallFilter.pinned
+                        ? Colors.amber[900]
+                        : Colors.amber[800],
+                  ),
+                  selectedColor: Colors.amber[100],
+                  label: Text(
+                    'Đã ghim ($pinnedCount)',
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
+                  selected: _filter == _CallFilter.pinned,
+                  onSelected: (_) =>
+                      setState(() => _filter = _CallFilter.pinned),
+                ),
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  label: Text(
+                    'Cuộc gọi đến ($incomingCount)',
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
                   selected: _filter == _CallFilter.incoming,
                   onSelected: (_) =>
                       setState(() => _filter = _CallFilter.incoming),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 ChoiceChip(
                   visualDensity: VisualDensity.compact,
                   materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  label: Text('Cuộc gọi đi ($outgoingCount)'),
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  label: Text(
+                    'Cuộc gọi đi ($outgoingCount)',
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
                   selected: _filter == _CallFilter.outgoing,
                   onSelected: (_) =>
                       setState(() => _filter = _CallFilter.outgoing),
@@ -1219,7 +1495,9 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
             side: BorderSide(
-              color: isActive ? Colors.blue[400]! : Colors.transparent,
+              color: isActive
+                  ? Colors.blue[400]!
+                  : (item.isPinned ? Colors.amber[300]! : Colors.transparent),
               width: 1.2,
             ),
           ),
@@ -1245,152 +1523,350 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                 : null,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (_isSelectionMode)
-                    Checkbox(
-                      value: isSelected,
-                      onChanged: (checked) {
-                        setState(() {
-                          if (checked == true) {
-                            _selectedIds.add(item.id);
-                          } else {
-                            _selectedIds.remove(item.id);
-                            if (_selectedIds.isEmpty) _isSelectionMode = false;
-                          }
-                        });
-                      },
-                    )
-                  else
-                    CircleAvatar(
-                      backgroundColor: callColor,
-                      radius: 20,
-                      child: Icon(
-                        item.isOutgoing ? Icons.call_made : Icons.call_received,
-                        color: Colors.white,
-                        size: 18,
-                      ),
-                    ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          item.displayTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 14.5,
+                  Row(
+                    children: [
+                      if (_isSelectionMode)
+                        Checkbox(
+                          value: isSelected,
+                          onChanged: (checked) {
+                            setState(() {
+                              if (checked == true) {
+                                _selectedIds.add(item.id);
+                              } else {
+                                _selectedIds.remove(item.id);
+                                if (_selectedIds.isEmpty) {
+                                  _isSelectionMode = false;
+                                }
+                              }
+                            });
+                          },
+                        )
+                      else
+                        CircleAvatar(
+                          backgroundColor: callColor,
+                          radius: 20,
+                          child: Icon(
+                            item.isOutgoing
+                                ? Icons.call_made
+                                : Icons.call_received,
+                            color: Colors.white,
+                            size: 18,
                           ),
                         ),
-                        if (item.contactName.trim().isNotEmpty &&
-                            item.phoneNumber.trim().isNotEmpty)
-                          Text(
-                            item.phoneNumber,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: Colors.grey[700],
-                            ),
-                          ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '${item.formattedDateTime} • ${item.formattedDuration} • ${item.formattedFileSize} • ${item.isSystemDialer ? "Hệ thống 2 chiều" : item.audioSourceLabel} • Còn ${item.daysRemainingBeforeAutoDelete}d',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: Colors.grey[600],
-                          ),
-                        ),
-                        if (item.isSystemDialer)
-                          Container(
-                            margin: const EdgeInsets.only(top: 4),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.teal[50],
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: Colors.teal[200]!),
-                            ),
-                            child: Text(
-                              'Ghi âm hệ thống · 2 chiều VoLTE',
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                color: Colors.teal[800],
-                                fontWeight: FontWeight.w600,
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              item.displayTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 14.5,
                               ),
                             ),
-                          ),
-                        if (item.isSilentRecording)
-                          ValueListenableBuilder<AppSettings>(
-                            valueListenable: AppSettingsService.notifier,
-                            builder: (context, settings, _) {
-                              if (!settings.callRecordingSilenceWarningEnabled) {
-                                return const SizedBox.shrink();
-                              }
-                              return Padding(
-                                padding: const EdgeInsets.only(top: 3),
+                            if (item.contactName.trim().isNotEmpty &&
+                                item.phoneNumber.trim().isNotEmpty)
+                              Text(
+                                item.phoneNumber,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.grey[700],
+                                ),
+                              ),
+                            const SizedBox(height: 2),
+                            Text(
+                              item.isPinned
+                                  ? '${item.formattedDateTime} • ${item.formattedDuration} • ${item.formattedFileSize} • ${item.isSystemDialer ? "Hệ thống 2 chiều" : item.audioSourceLabel}'
+                                  : '${item.formattedDateTime} • ${item.formattedDuration} • ${item.formattedFileSize} • ${item.isSystemDialer ? "Hệ thống 2 chiều" : item.audioSourceLabel} • Còn ${item.daysRemainingBeforeAutoDelete}d',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: Colors.grey[600],
+                              ),
+                            ),
+                            if (item.isPinned)
+                              Container(
+                                margin: const EdgeInsets.only(top: 4),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.amber[50],
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(color: Colors.amber[300]!),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.push_pin,
+                                      size: 12,
+                                      color: Colors.amber[900],
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Flexible(
+                                      child: Text(
+                                        'Đã ghim · Miễn xóa 30 ngày',
+                                        style: TextStyle(
+                                          fontSize: 10.8,
+                                          color: Colors.amber[900],
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            if (item.hasNote)
+                              GestureDetector(
+                                onTap: _isSelectionMode
+                                    ? null
+                                    : () => _editNote(item),
+                                child: Container(
+                                  margin: const EdgeInsets.only(top: 4),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.blueGrey[50],
+                                    borderRadius: BorderRadius.circular(7),
+                                    border: Border.all(
+                                      color: Colors.blueGrey[200]!,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 1),
+                                        child: Icon(
+                                          Icons.sticky_note_2_outlined,
+                                          size: 13,
+                                          color: Colors.blueGrey[700],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Flexible(
+                                        child: Text(
+                                          item.note,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 11.8,
+                                            color: Colors.blueGrey[900],
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            if (item.isSystemDialer)
+                              Container(
+                                margin: const EdgeInsets.only(top: 4),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.teal[50],
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(color: Colors.teal[200]!),
+                                ),
                                 child: Text(
-                                  '⚠ File không có tín hiệu âm (bị hệ thống chặn mic khi gọi)',
+                                  'Ghi âm hệ thống · 2 chiều VoLTE',
                                   style: TextStyle(
-                                    fontSize: 11,
-                                    color: Colors.orange[800],
+                                    fontSize: 10.5,
+                                    color: Colors.teal[800],
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
-                              );
-                            },
+                              ),
+                            if (item.isSilentRecording)
+                              ValueListenableBuilder<AppSettings>(
+                                valueListenable: AppSettingsService.notifier,
+                                builder: (context, settings, _) {
+                                  if (!settings
+                                      .callRecordingSilenceWarningEnabled) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  return Padding(
+                                    padding: const EdgeInsets.only(top: 3),
+                                    child: Text(
+                                      '⚠ File không có tín hiệu âm (bị hệ thống chặn mic khi gọi)',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: Colors.orange[800],
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                          ],
+                        ),
+                      ),
+                      if (!_isSelectionMode) ...[
+                        IconButton(
+                          tooltip: isPlaying ? 'Tạm dừng' : 'Nghe ghi âm',
+                          icon: Icon(
+                            isPlaying
+                                ? Icons.pause_circle_filled
+                                : Icons.play_circle_fill,
+                            color: isActive
+                                ? Colors.blue[700]
+                                : Colors.teal[700],
+                            size: 32,
                           ),
+                          onPressed: () => _togglePlay(item),
+                        ),
+                        PopupMenuButton<String>(
+                          padding: EdgeInsets.zero,
+                          icon: Icon(Icons.more_vert, color: Colors.grey[700]),
+                          onSelected: (action) {
+                            if (action == 'share') {
+                              _shareItem(item);
+                            } else if (action == 'delete') {
+                              _deleteSingle(item);
+                            }
+                          },
+                          itemBuilder: (context) => [
+                            const PopupMenuItem(
+                              value: 'share',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.share, size: 18),
+                                  SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Chia sẻ file ghi âm',
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'delete',
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.delete_outline,
+                                    size: 18,
+                                    color: Colors.red[700],
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Xóa file này',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(color: Colors.red[700]),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
                       ],
-                    ),
+                    ],
                   ),
                   if (!_isSelectionMode) ...[
-                    IconButton(
-                      tooltip: isPlaying ? 'Tạm dừng' : 'Nghe ghi âm',
-                      icon: Icon(
-                        isPlaying
-                            ? Icons.pause_circle_filled
-                            : Icons.play_circle_fill,
-                        color: isActive ? Colors.blue[700] : Colors.teal[700],
-                        size: 32,
-                      ),
-                      onPressed: () => _togglePlay(item),
-                    ),
-                    PopupMenuButton<String>(
-                      padding: EdgeInsets.zero,
-                      icon: Icon(Icons.more_vert, color: Colors.grey[700]),
-                      onSelected: (action) {
-                        if (action == 'share') {
-                          _shareItem(item);
-                        } else if (action == 'delete') {
-                          _deleteSingle(item);
-                        }
-                      },
-                      itemBuilder: (context) => [
-                        const PopupMenuItem(
-                          value: 'share',
-                          child: Row(
-                            children: [
-                              Icon(Icons.share, size: 18),
-                              SizedBox(width: 8),
-                              Text('Chia sẻ file ghi âm'),
-                            ],
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        Tooltip(
+                          message: item.isPinned
+                              ? 'Bỏ ghim'
+                              : 'Ghim giữ miễn xóa 30 ngày',
+                          child: OutlinedButton.icon(
+                            onPressed: () => _togglePin(item),
+                            icon: Icon(
+                              item.isPinned
+                                  ? Icons.push_pin
+                                  : Icons.push_pin_outlined,
+                              size: 15,
+                              color: item.isPinned
+                                  ? Colors.amber[900]
+                                  : Colors.grey[700],
+                            ),
+                            label: Text(
+                              item.isPinned ? 'Bỏ ghim' : 'Ghim',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: item.isPinned
+                                    ? Colors.amber[900]
+                                    : Colors.grey[800],
+                              ),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              backgroundColor: item.isPinned
+                                  ? Colors.amber[50]
+                                  : Colors.transparent,
+                              side: BorderSide(
+                                color: item.isPinned
+                                    ? Colors.amber[400]!
+                                    : Colors.grey[300]!,
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 5,
+                              ),
+                              minimumSize: const Size(0, 32),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
                           ),
                         ),
-                        PopupMenuItem(
-                          value: 'delete',
-                          child: Row(
-                            children: [
-                              Icon(Icons.delete_outline,
-                                  size: 18, color: Colors.red[700]),
-                              const SizedBox(width: 8),
-                              Text(
-                                'Xóa file này',
-                                style: TextStyle(color: Colors.red[700]),
+                        Tooltip(
+                          message: 'Ghi chú cuộc gọi',
+                          child: OutlinedButton.icon(
+                            onPressed: () => _editNote(item),
+                            icon: Icon(
+                              Icons.edit_note_rounded,
+                              size: 16,
+                              color: item.hasNote
+                                  ? Colors.blue[800]
+                                  : Colors.grey[700],
+                            ),
+                            label: Text(
+                              item.hasNote ? 'Sửa ghi chú' : 'Ghi chú',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: item.hasNote
+                                    ? Colors.blue[800]
+                                    : Colors.grey[800],
                               ),
-                            ],
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              backgroundColor: item.hasNote
+                                  ? Colors.blue[50]
+                                  : Colors.transparent,
+                              side: BorderSide(
+                                color: item.hasNote
+                                    ? Colors.blue[300]!
+                                    : Colors.grey[300]!,
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 5,
+                              ),
+                              minimumSize: const Size(0, 32),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
                           ),
                         ),
                       ],
@@ -1543,6 +2019,156 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
           ),
         ),
       ),
+    );
+  }
+}
+
+class _RecordingNoteEditorDialog extends StatefulWidget {
+  const _RecordingNoteEditorDialog({
+    required this.title,
+    required this.initialNote,
+  });
+
+  final String title;
+  final String initialNote;
+
+  static const List<String> quickTags = <String>[
+    'Gửi bảo vệ',
+    'Gửi hàng xóm',
+    'Hẹn giao lại',
+    'Khiếu nại',
+    'Khách đổi địa chỉ',
+  ];
+
+  @override
+  State<_RecordingNoteEditorDialog> createState() =>
+      _RecordingNoteEditorDialogState();
+}
+
+class _RecordingNoteEditorDialogState
+    extends State<_RecordingNoteEditorDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialNote);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _applyQuickTag(String tag) {
+    final current = _controller.text.trim();
+    String next;
+    if (current.isEmpty ||
+        _RecordingNoteEditorDialog.quickTags.contains(current)) {
+      next = tag;
+    } else if (current.toLowerCase().contains(tag.toLowerCase())) {
+      next = current;
+    } else {
+      next = CallRecordingItem.normalizeNote('$current · $tag');
+    }
+    setState(() {
+      _controller.value = TextEditingValue(
+        text: next,
+        selection: TextSelection.collapsed(offset: next.length),
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final currentTrimmed = _controller.text.trim();
+    return AlertDialog(
+      scrollable: true,
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text(
+            'Ghi chú cuộc gọi',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            widget.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+              color: Colors.grey[700],
+            ),
+          ),
+        ],
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Chọn nhanh:',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: Colors.grey[700],
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: _RecordingNoteEditorDialog.quickTags.map((tag) {
+              final selected = currentTrimmed == tag;
+              return ChoiceChip(
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                label: Text(tag, style: const TextStyle(fontSize: 12)),
+                selected: selected,
+                onSelected: (_) => _applyQuickTag(tag),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            key: const ValueKey('recording_note_text_field'),
+            controller: _controller,
+            maxLength: CallRecordingItem.maxNoteLength,
+            minLines: 2,
+            maxLines: 3,
+            textInputAction: TextInputAction.done,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              hintText: 'Nhập ghi chú (VD: Gửi bảo vệ tòa B...)',
+              isDense: true,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(null),
+          child: const Text('Hủy'),
+        ),
+        TextButton(
+          style: TextButton.styleFrom(foregroundColor: Colors.red[700]),
+          onPressed: () => Navigator.of(context).pop(''),
+          child: const Text('Xóa ghi chú'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(
+            CallRecordingItem.normalizeNote(_controller.text),
+          ),
+          child: const Text('Lưu'),
+        ),
+      ],
     );
   }
 }

@@ -397,6 +397,12 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
             case "deleteCallRecordingsByDate":
                 deleteCallRecordingsByDate(call, result);
                 break;
+            case "setCallRecordingPinned":
+                setCallRecordingPinned(call, result);
+                break;
+            case "setCallRecordingNote":
+                setCallRecordingNote(call, result);
+                break;
             case "shareCallRecording":
                 shareCallRecording(call, result);
                 break;
@@ -2026,6 +2032,58 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                 callRecMainHandler.post(() -> result.success(removed));
             } catch (Exception e) {
                 callRecMainHandler.post(() -> result.error("DELETE_FAILED", e.getMessage(), null));
+            }
+        });
+    }
+
+    private void setCallRecordingPinned(MethodCall call, Result result) {
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(false);
+            return;
+        }
+        final String id = call.argument("id");
+        final Boolean isPinned = call.argument("isPinned");
+        if (id == null || id.trim().isEmpty() || isPinned == null) {
+            result.error("INVALID_ARGS", "Missing id or isPinned", null);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                boolean updated = CallRecordingStore.INSTANCE.setRecordingPinned(
+                        appContext,
+                        id.trim(),
+                        isPinned
+                );
+                callRecMainHandler.post(() -> result.success(updated));
+            } catch (Exception e) {
+                callRecMainHandler.post(() -> result.error("PIN_FAILED", e.getMessage(), null));
+            }
+        });
+    }
+
+    private void setCallRecordingNote(MethodCall call, Result result) {
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(false);
+            return;
+        }
+        final String id = call.argument("id");
+        final String note = call.argument("note");
+        if (id == null || id.trim().isEmpty() || note == null) {
+            result.error("INVALID_ARGS", "Missing id or note", null);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                boolean updated = CallRecordingStore.INSTANCE.setRecordingNote(
+                        appContext,
+                        id.trim(),
+                        note
+                );
+                callRecMainHandler.post(() -> result.success(updated));
+            } catch (Exception e) {
+                callRecMainHandler.post(() -> result.error("NOTE_FAILED", e.getMessage(), null));
             }
         });
     }

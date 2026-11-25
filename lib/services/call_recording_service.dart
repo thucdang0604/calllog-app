@@ -241,6 +241,33 @@ class CallRecordingService {
     return removed ?? 0;
   }
 
+  static Future<bool> setPinned(String id, bool isPinned) async {
+    final cleanId = id.trim();
+    if (cleanId.isEmpty) return false;
+    final result = await _channel.invokeMethod<bool>(
+      'setCallRecordingPinned',
+      {
+        'id': cleanId,
+        'isPinned': isPinned,
+      },
+    );
+    return result ?? false;
+  }
+
+  static Future<bool> setNote(String id, String note) async {
+    final cleanId = id.trim();
+    if (cleanId.isEmpty) return false;
+    final cleanNote = CallRecordingItem.normalizeNote(note);
+    final result = await _channel.invokeMethod<bool>(
+      'setCallRecordingNote',
+      {
+        'id': cleanId,
+        'note': cleanNote,
+      },
+    );
+    return result ?? false;
+  }
+
   static Future<bool> shareRecording(CallRecordingItem item) async {
     final result = await _channel.invokeMethod<bool>(
       'shareCallRecording',
