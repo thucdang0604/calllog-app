@@ -11,9 +11,12 @@ import android.provider.MediaStore;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.OutputStream;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Exports a private payment receipt photo to the user's Pictures library. */
 final class PaymentReceiptImageExporter {
+    private static final AtomicInteger EXPORT_SEQUENCE = new AtomicInteger(0);
+
     private PaymentReceiptImageExporter() {}
 
     static Uri save(Context context, String sourcePath, String orderCode) throws Exception {
@@ -37,7 +40,8 @@ final class PaymentReceiptImageExporter {
         String safeOrderCode = orderCode == null ? "" : orderCode.replaceAll("[^A-Za-z0-9_-]", "_");
         if (safeOrderCode.isEmpty()) safeOrderCode = "DonHang";
         if (safeOrderCode.length() > 40) safeOrderCode = safeOrderCode.substring(0, 40);
-        String displayName = "POD_" + safeOrderCode + "_" + System.currentTimeMillis() + ".jpg";
+        int sequence = EXPORT_SEQUENCE.incrementAndGet() & 0xFFFF;
+        String displayName = "POD_" + safeOrderCode + "_" + System.currentTimeMillis() + "_" + sequence + ".jpg";
 
         ContentValues values = new ContentValues();
         values.put(MediaStore.Images.Media.DISPLAY_NAME, displayName);

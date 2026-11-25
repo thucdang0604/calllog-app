@@ -8,6 +8,35 @@ import '../widgets/pinned_sliver_header.dart';
 import '../widgets/tab_guide_banner.dart';
 import 'payment_account_settings_screen.dart';
 
+final RegExp _nonDigitAmountRegExp = RegExp(r'[^0-9]');
+
+/// Parses a raw payment amount string (e.g. "155.000", "1,250,000 đ") into VND.
+/// Returns 0 for empty, negative, non-numeric, or overflowing strings.
+int parsePaymentAmountVnd(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || trimmed.startsWith('-')) return 0;
+  final digits = trimmed.replaceAll(_nonDigitAmountRegExp, '');
+  if (digits.isEmpty) return 0;
+  return int.tryParse(digits) ?? 0;
+}
+
+/// Formats a VND integer amount with dot thousand separators (e.g. "155.000 đ").
+String formatVndAmount(int vnd) {
+  if (vnd == 0) return '0 đ';
+  final isNegative = vnd < 0;
+  final digits = isNegative ? vnd.toString().substring(1) : vnd.toString();
+  final buffer = StringBuffer();
+  if (isNegative) buffer.write('-');
+  for (var index = 0; index < digits.length; index++) {
+    if (index > 0 && (digits.length - index) % 3 == 0) {
+      buffer.write('.');
+    }
+    buffer.write(digits[index]);
+  }
+  buffer.write(' đ');
+  return buffer.toString();
+}
+
 String _formatPaymentTime(int timestamp) {
   final date = DateTime.fromMillisecondsSinceEpoch(timestamp).toLocal();
   final day = date.day.toString().padLeft(2, '0');
@@ -72,6 +101,8 @@ class _PaymentReconciliationScreenState
   bool _pendingRecaptureRefresh = false;
   bool _isLoading = true;
   bool _backupBusy = false;
+  bool _batchExportBusy = false;
+  int _batchExportCount = 0;
   String? _error;
 
   bool get _hasActiveFilter =>
@@ -80,19 +111,35 @@ class _PaymentReconciliationScreenState
   ({
     List<_PaymentRecord> pending,
     List<_PaymentRecord> received,
+    List<_PaymentRecord> exportableReceived,
     List<_PaymentRecord> done,
     int pendingTotal,
     int receivedTotal,
     int doneTotal,
+    int receivedTodayTotal,
     int repliedPendingCount,
   }) _partitionFilteredRecords() {
     final query = _searchController.text.trim().toLowerCase();
+    final now = DateTime.now();
+    final todayStartMs = DateTime(
+      now.year,
+      now.month,
+      now.day,
+    ).millisecondsSinceEpoch;
+    final tomorrowStartMs = DateTime(
+      now.year,
+      now.month,
+      now.day + 1,
+    ).millisecondsSinceEpoch;
+
     final pending = <_PaymentRecord>[];
     final received = <_PaymentRecord>[];
+    final exportableReceived = <_PaymentRecord>[];
     final done = <_PaymentRecord>[];
     var pendingTotal = 0;
     var receivedTotal = 0;
     var doneTotal = 0;
+    var receivedTodayTotal = 0;
     var repliedPendingCount = 0;
 
     for (final record in _records) {
@@ -122,19 +169,32 @@ class _PaymentReconciliationScreenState
       } else if (record.isReceived) {
         received.add(record);
         receivedTotal += record.amountValue;
+        if (record.hasImage) {
+          exportableReceived.add(record);
+        }
+        final effectiveTs = record.effectiveReceivedAt;
+        if (effectiveTs >= todayStartMs && effectiveTs < tomorrowStartMs) {
+          receivedTodayTotal += record.amountValue;
+        }
       } else if (record.isDone) {
         done.add(record);
         doneTotal += record.amountValue;
+        final effectiveTs = record.effectiveReceivedAt;
+        if (effectiveTs >= todayStartMs && effectiveTs < tomorrowStartMs) {
+          receivedTodayTotal += record.amountValue;
+        }
       }
     }
 
     return (
       pending: pending,
       received: received,
+      exportableReceived: exportableReceived,
       done: done,
       pendingTotal: pendingTotal,
       receivedTotal: receivedTotal,
       doneTotal: doneTotal,
+      receivedTodayTotal: receivedTodayTotal,
       repliedPendingCount: repliedPendingCount,
     );
   }
@@ -314,6 +374,164 @@ class _PaymentReconciliationScreenState
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Không lưu được ảnh POD: $error')),
       );
+    }
+  }
+
+  String _buildBatchExportSummaryMessage({
+    required int requested,
+    required int exported,
+    required int markedDone,
+    required int failed,
+    required int missing,
+    required bool markDone,
+  }) {
+    final parts = <String>[
+      'Đã lưu $exported/$requested ảnh POD vào Pictures/POD',
+    ];
+    if (markDone && markedDone > 0) {
+      parts.add('đã chuyển $markedDone đơn sang Đã xong');
+    }
+    final skipped = <String>[];
+    if (missing > 0) skipped.add('$missing thiếu ảnh');
+    if (failed > 0) skipped.add('$failed lỗi lưu');
+    if (skipped.isNotEmpty) {
+      parts.add('bỏ qua ${skipped.join(', ')}');
+    }
+    return '${parts.join(' · ')}.';
+  }
+
+  Future<void> _confirmAndBatchExportPods(
+    List<_PaymentRecord> exportableRecords, {
+    required int visibleReceivedCount,
+  }) async {
+    if (_batchExportBusy || exportableRecords.isEmpty) return;
+
+    final count = exportableRecords.length;
+    final totalExportable = _records
+        .where((record) => record.isReceived && record.hasImage)
+        .length;
+    final withoutImageCount = visibleReceivedCount - count;
+    final filterNotice = _hasActiveFilter
+        ? '\n\n⚠️ Bạn đang bật bộ lọc: chỉ xử lý $count ảnh POD đang hiển thị '
+              '(trong tổng $totalExportable đơn Đã nhận có ảnh).'
+        : '';
+    final missingImageNotice = withoutImageCount > 0
+        ? ' ($withoutImageCount đơn chưa có ảnh sẽ được bỏ qua).'
+        : '.';
+
+    final markDone = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        var autoMarkDone = true;
+        return StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: const Text('Lưu hàng loạt ảnh POD?'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Sẽ lưu $count ảnh POD vào thư mục Pictures/POD$missingImageNotice$filterNotice',
+                  ),
+                  const SizedBox(height: 12),
+                  CheckboxListTile(
+                    key: const ValueKey('batch_export_mark_done_checkbox'),
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    dense: true,
+                    value: autoMarkDone,
+                    onChanged: (value) {
+                      setDialogState(() {
+                        autoMarkDone = value ?? true;
+                      });
+                    },
+                    title: const Text(
+                      'Tự chuyển sang Đã xong sau khi lưu thành công',
+                      style: TextStyle(fontSize: 13),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('Hủy'),
+              ),
+              FilledButton(
+                key: const ValueKey('batch_export_confirm_button'),
+                onPressed: () => Navigator.of(dialogContext).pop(autoMarkDone),
+                child: Text(
+                  autoMarkDone
+                      ? 'Lưu & Hoàn tất ($count)'
+                      : 'Chỉ lưu ảnh ($count)',
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+
+    if (markDone == null || !mounted) return;
+    final ids = exportableRecords.map((record) => record.id).toList();
+    if (ids.isEmpty) return;
+
+    setState(() {
+      _batchExportBusy = true;
+      _batchExportCount = ids.length;
+    });
+    try {
+      final rawSummary = await _channel.invokeMapMethod<String, dynamic>(
+        'batchExportPaymentPods',
+        {'ids': ids, 'markDone': markDone},
+      );
+      await _loadRecords(showLoading: false);
+      if (!mounted) return;
+
+      final requested =
+          (rawSummary?['requested'] as num?)?.toInt() ?? ids.length;
+      final exported = (rawSummary?['exported'] as num?)?.toInt() ?? 0;
+      final markedDone = (rawSummary?['markedDone'] as num?)?.toInt() ?? 0;
+      final failed = (rawSummary?['failed'] as num?)?.toInt() ?? 0;
+      final missing = (rawSummary?['missing'] as num?)?.toInt() ?? 0;
+
+      final message = _buildBatchExportSummaryMessage(
+        requested: requested,
+        exported: exported,
+        markedDone: markedDone,
+        failed: failed,
+        missing: missing,
+        markDone: markDone,
+      );
+      final hasIssues = failed > 0 || missing > 0 || exported == 0;
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor: hasIssues
+              ? (exported > 0 ? Colors.orange.shade800 : Colors.red.shade700)
+              : Colors.green.shade700,
+          duration: const Duration(seconds: 4),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Không lưu được hàng loạt ảnh POD: $error'),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _batchExportBusy = false;
+          _batchExportCount = 0;
+        });
+      }
     }
   }
 
@@ -732,6 +950,7 @@ class _PaymentReconciliationScreenState
     final partitioned = _partitionFilteredRecords();
     final pendingRecords = partitioned.pending;
     final receivedRecords = partitioned.received;
+    final exportableReceived = partitioned.exportableReceived;
     final doneRecords = partitioned.done;
 
     if (_isLoading || _error != null) {
@@ -790,6 +1009,7 @@ class _PaymentReconciliationScreenState
                 pendingTotal: partitioned.pendingTotal,
                 receivedTotal: partitioned.receivedTotal,
                 doneTotal: partitioned.doneTotal,
+                receivedTodayTotal: partitioned.receivedTodayTotal,
                 repliedPendingCount: partitioned.repliedPendingCount,
               ),
             ),
@@ -857,7 +1077,7 @@ class _PaymentReconciliationScreenState
           controller: _tabController,
           children: [
             _buildPendingTab(pendingRecords),
-            _buildReceivedTab(receivedRecords),
+            _buildReceivedTab(receivedRecords, exportableReceived),
             _buildDoneTab(doneRecords),
           ],
         ),
@@ -930,10 +1150,11 @@ class _PaymentReconciliationScreenState
     required int pendingTotal,
     required int receivedTotal,
     required int doneTotal,
+    required int receivedTodayTotal,
     required int repliedPendingCount,
   }) {
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 10),
       decoration: BoxDecoration(
         color: Colors.grey.shade100,
         borderRadius: BorderRadius.circular(10),
@@ -953,7 +1174,7 @@ class _PaymentReconciliationScreenState
                   onTap: () => _tabController.animateTo(0),
                 ),
               ),
-              Container(width: 1, height: 36, color: Colors.grey.shade300),
+              Container(width: 1, height: 32, color: Colors.grey.shade300),
               Expanded(
                 child: _buildSummaryItem(
                   label: 'Đã nhận',
@@ -963,7 +1184,7 @@ class _PaymentReconciliationScreenState
                   onTap: () => _tabController.animateTo(1),
                 ),
               ),
-              Container(width: 1, height: 36, color: Colors.grey.shade300),
+              Container(width: 1, height: 32, color: Colors.grey.shade300),
               Expanded(
                 child: _buildSummaryItem(
                   label: 'Đã xong',
@@ -971,6 +1192,46 @@ class _PaymentReconciliationScreenState
                   total: doneTotal,
                   color: Colors.green.shade700,
                   onTap: () => _tabController.animateTo(2),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Divider(height: 1, color: Colors.grey.shade300),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    'Chờ nhận: $pendingCount đơn · ${formatVndAmount(pendingTotal)}',
+                    key: const ValueKey('live_pending_money_summary'),
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.orange.shade900,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    'Đã nhận hôm nay: ${formatVndAmount(receivedTodayTotal)}',
+                    key: const ValueKey('live_received_today_money_summary'),
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.green.shade800,
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -984,12 +1245,16 @@ class _PaymentReconciliationScreenState
                 children: [
                   Icon(Icons.mark_chat_read, size: 14, color: Colors.blue.shade700),
                   const SizedBox(width: 4),
-                  Text(
-                    'Có $repliedPendingCount khách vừa phản hồi tin nhắn',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Colors.blue.shade900,
-                      fontWeight: FontWeight.w600,
+                  Flexible(
+                    child: Text(
+                      'Có $repliedPendingCount khách vừa phản hồi tin nhắn',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Colors.blue.shade900,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ],
@@ -1098,7 +1363,16 @@ class _PaymentReconciliationScreenState
     );
   }
 
-  Widget _buildReceivedTab(List<_PaymentRecord> records) {
+  Widget _buildReceivedTab(
+    List<_PaymentRecord> records,
+    List<_PaymentRecord> exportableReceived,
+  ) {
+    final showBatchExportButton =
+        exportableReceived.isNotEmpty || _batchExportBusy;
+    final activeExportCount = _batchExportBusy && _batchExportCount > 0
+        ? _batchExportCount
+        : exportableReceived.length;
+
     return Builder(
       builder: (context) => CustomScrollView(
         key: const PageStorageKey<String>('payment_tab_received'),
@@ -1107,7 +1381,7 @@ class _PaymentReconciliationScreenState
           SliverOverlapInjector(
             handle: NestedScrollView.sliverOverlapAbsorberHandleFor(context),
           ),
-          if (records.isEmpty)
+          if (records.isEmpty && !_batchExportBusy)
             SliverPadding(
               padding: const EdgeInsets.all(24),
               sliver: SliverToBoxAdapter(
@@ -1120,70 +1394,113 @@ class _PaymentReconciliationScreenState
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               sliver: SliverToBoxAdapter(
-                child: Container(
-                  margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.blue.shade50,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.blue.shade100),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.info_outline,
-                        size: 16,
-                        color: Colors.blue.shade800,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Bấm biểu tượng tải xuống để lưu POD và chuyển đơn sang "Đã xong".',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: Colors.blue.shade900,
-                            fontWeight: FontWeight.w500,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (showBatchExportButton)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            key: const ValueKey('batch_export_pods_button'),
+                            onPressed: _batchExportBusy
+                                ? null
+                                : () => _confirmAndBatchExportPods(
+                                      exportableReceived,
+                                      visibleReceivedCount: records.length,
+                                    ),
+                            icon: _batchExportBusy
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(
+                                    Icons.download_for_offline_outlined,
+                                    size: 18,
+                                  ),
+                            label: Text(
+                              _batchExportBusy
+                                  ? 'Đang lưu $activeExportCount ảnh POD...'
+                                  : 'Lưu tất cả POD & Hoàn tất ($activeExportCount)',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      TextButton.icon(
-                        style: TextButton.styleFrom(
-                          foregroundColor: Colors.red.shade700,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          visualDensity: VisualDensity.compact,
+                    if (records.isNotEmpty)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
                         ),
-                        onPressed: () => _clearReceivedRecords(records.length),
-                        icon: const Icon(Icons.delete_sweep, size: 16),
-                        label: const Text(
-                          'Xóa sạch',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                          ),
+                        decoration: BoxDecoration(
+                          color: Colors.blue.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.blue.shade100),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.info_outline,
+                              size: 16,
+                              color: Colors.blue.shade800,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Bấm biểu tượng tải xuống để lưu POD và chuyển đơn sang "Đã xong".',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.blue.shade900,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            TextButton.icon(
+                              style: TextButton.styleFrom(
+                                foregroundColor: Colors.red.shade700,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              onPressed: () =>
+                                  _clearReceivedRecords(records.length),
+                              icon: const Icon(Icons.delete_sweep, size: 16),
+                              label: const Text(
+                                'Xóa sạch',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ],
-                  ),
+                  ],
                 ),
               ),
             ),
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-              sliver: SliverList(
-                delegate: SliverChildBuilderDelegate(
-                  (context, index) =>
-                      _buildRecordCard(records[index], status: 'received'),
-                  childCount: records.length,
+            if (records.isNotEmpty)
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                sliver: SliverList(
+                  delegate: SliverChildBuilderDelegate(
+                    (context, index) =>
+                        _buildRecordCard(records[index], status: 'received'),
+                    childCount: records.length,
+                  ),
                 ),
               ),
-            ),
           ],
         ],
       ),
@@ -1568,16 +1885,12 @@ class _PaymentReconciliationScreenState
   }
 
   String _formatAmount(int value, {String? fallback}) {
-    if (value <= 0) return '${fallback ?? '0'}đ';
-    final digits = value.toString();
-    final buffer = StringBuffer();
-    for (var index = 0; index < digits.length; index++) {
-      if (index > 0 && (digits.length - index) % 3 == 0) {
-        buffer.write('.');
-      }
-      buffer.write(digits[index]);
+    if (value <= 0) {
+      final raw = fallback?.trim();
+      if (raw != null && raw.isNotEmpty) return '$raw đ';
+      return '0 đ';
     }
-    return '${buffer.toString()}đ';
+    return formatVndAmount(value);
   }
 }
 
@@ -1595,6 +1908,9 @@ class _PaymentRecord {
     required this.smsStatus,
     required this.deliveryStatus,
     required this.createdAt,
+    required this.receivedAt,
+    required this.updatedAt,
+    required this.doneAt,
     required this.message,
     required this.orderCode,
     required this.imagePath,
@@ -1619,6 +1935,9 @@ class _PaymentRecord {
   final String smsStatus;
   final String deliveryStatus;
   final int createdAt;
+  final int receivedAt;
+  final int updatedAt;
+  final int doneAt;
   final String message;
   final String orderCode;
   final String imagePath;
@@ -1630,20 +1949,30 @@ class _PaymentRecord {
 
   int get sortTime => sentAt > 0 ? sentAt : createdAt;
 
+  int get effectiveReceivedAt {
+    if (receivedAt > 0) return receivedAt;
+    if (updatedAt > 0) return updatedAt;
+    if (doneAt > 0) return doneAt;
+    if (createdAt > 0) return createdAt;
+    return sentAt;
+  }
+
   factory _PaymentRecord.fromMap(Map<dynamic, dynamic> map) {
     final amount = map['amount']?.toString() ?? '';
-    final digits = amount.replaceAll(_nonDigitRegExp, '');
     return _PaymentRecord(
       id: map['id']?.toString() ?? '',
       channel: map['channel']?.toString() ?? 'sms',
       phone: map['phone']?.toString() ?? 'Không rõ số điện thoại',
       amount: amount,
-      amountValue: int.tryParse(digits) ?? 0,
+      amountValue: parsePaymentAmountVnd(amount),
       sentAt: (map['sentAt'] as num?)?.toInt() ?? 0,
       status: map['status']?.toString() ?? 'pending',
       smsStatus: map['smsStatus']?.toString() ?? '',
       deliveryStatus: map['deliveryStatus']?.toString() ?? '',
       createdAt: (map['createdAt'] as num?)?.toInt() ?? 0,
+      receivedAt: (map['receivedAt'] as num?)?.toInt() ?? 0,
+      updatedAt: (map['updatedAt'] as num?)?.toInt() ?? 0,
+      doneAt: (map['doneAt'] as num?)?.toInt() ?? 0,
       message: map['message']?.toString() ?? '',
       orderCode: map['orderCode']?.toString() ?? '',
       imagePath: map['imagePath']?.toString() ?? '',

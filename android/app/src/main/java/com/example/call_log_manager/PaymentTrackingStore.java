@@ -12,10 +12,16 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
 final class PaymentTrackingStore {
+    static final String STATUS_PENDING = "pending";
+    static final String STATUS_RECEIVED = "received";
+    static final String STATUS_DONE = "done";
+
     private static final String PREFS_NAME = "payment_tracking";
     private static final String KEY_RECORDS = "records";
     private static final String KEY_MIGRATED = "records_migrated_to_sqlite";
@@ -350,20 +356,71 @@ final class PaymentTrackingStore {
         return updateRecord(context, id, record -> {
             try {
                 record.put("status", status);
-                if ("received".equals(status)) {
+                if (STATUS_RECEIVED.equals(status)) {
                     if (record.optLong("receivedAt", 0L) <= 0) {
                         record.put("receivedAt", System.currentTimeMillis());
                     }
-                } else if ("done".equals(status)) {
+                } else if (STATUS_DONE.equals(status)) {
                     if (record.optLong("doneAt", 0L) <= 0) {
                         record.put("doneAt", System.currentTimeMillis());
                     }
                     record.put("podDownloaded", true);
-                } else if ("pending".equals(status)) {
+                } else if (STATUS_PENDING.equals(status)) {
                     record.put("receivedAt", JSONObject.NULL);
                 }
             } catch (JSONException ignored) {}
         });
+    }
+
+    static int markDoneBatch(Context context, List<String> ids) {
+        if (context == null || ids == null || ids.isEmpty()) return 0;
+        LinkedHashSet<String> uniqueIds = new LinkedHashSet<>();
+        for (String rawId : ids) {
+            if (rawId == null) continue;
+            String trimmed = rawId.trim();
+            if (!trimmed.isEmpty()) {
+                uniqueIds.add(trimmed);
+            }
+        }
+        if (uniqueIds.isEmpty()) return 0;
+
+        int updatedCount = 0;
+        long now = System.currentTimeMillis();
+        synchronized (PaymentTrackingStore.class) {
+            SQLiteDatabase db = database(context);
+            db.beginTransaction();
+            try {
+                for (String id : uniqueIds) {
+                    JSONObject record = findRecordLocked(db, id);
+                    if (record == null) continue;
+                    boolean alreadyDone = STATUS_DONE.equals(record.optString("status", ""));
+                    if (alreadyDone
+                        && record.optLong("doneAt", 0L) > 0L
+                        && record.optBoolean("podDownloaded", false)) {
+                        continue;
+                    }
+                    try {
+                        record.put("status", STATUS_DONE);
+                        if (record.optLong("doneAt", 0L) <= 0L) {
+                            record.put("doneAt", now);
+                        }
+                        record.put("podDownloaded", true);
+                    } catch (JSONException ignored) {
+                        continue;
+                    }
+                    if (putRecord(db, record, false) != -1) {
+                        updatedCount++;
+                    }
+                }
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
+        }
+        if (updatedCount > 0) {
+            PaymentTrackingEventBus.notifyRecordsChanged();
+        }
+        return updatedCount;
     }
 
     static int clearReceived(Context context) {
@@ -423,8 +480,13 @@ final class PaymentTrackingStore {
     }
 
     static synchronized JSONObject findRecord(Context context, String id) {
+        if (context == null || id == null || id.isEmpty()) return null;
+        return findRecordLocked(database(context), id);
+    }
+
+    private static JSONObject findRecordLocked(SQLiteDatabase db, String id) {
         if (id == null || id.isEmpty()) return null;
-        try (Cursor cursor = database(context).query(TABLE, new String[] {"record_json"},
+        try (Cursor cursor = db.query(TABLE, new String[] {"record_json"},
             "id=?", new String[] {id}, null, null, null, "1")) {
             if (cursor.moveToFirst()) return new JSONObject(cursor.getString(0));
         } catch (JSONException ignored) {}
