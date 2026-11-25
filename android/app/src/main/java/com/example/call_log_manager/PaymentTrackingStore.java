@@ -296,6 +296,46 @@ final class PaymentTrackingStore {
         });
     }
 
+    static boolean updateOrderCapture(Context context, String id, String orderCode, String imagePath) {
+        return updateOrderCapture(context, id, orderCode, imagePath, System.currentTimeMillis());
+    }
+
+    static boolean updateOrderCapture(Context context, String id, String orderCode, String imagePath, long capturedAt) {
+        if (context == null || id == null || id.trim().isEmpty()) return false;
+        final String trimmedId = id.trim();
+        final String trimmedOrderCode = orderCode == null ? "" : orderCode.trim();
+        final String trimmedImagePath = imagePath == null ? "" : imagePath.trim();
+        if (trimmedOrderCode.isEmpty() && trimmedImagePath.isEmpty()) return false;
+        final long effectiveCapturedAt = capturedAt > 0 ? capturedAt : System.currentTimeMillis();
+
+        final String previousImagePath;
+        final boolean updated;
+        synchronized (PaymentTrackingStore.class) {
+            JSONObject record = findRecord(context, trimmedId);
+            if (record == null) return false;
+            previousImagePath = record.optString("imagePath", "");
+            try {
+                if (!trimmedOrderCode.isEmpty()) {
+                    record.put("orderCode", trimmedOrderCode);
+                }
+                if (!trimmedImagePath.isEmpty()) {
+                    record.put("imagePath", trimmedImagePath);
+                }
+                record.put("capturedAt", effectiveCapturedAt);
+            } catch (JSONException ignored) {
+                return false;
+            }
+            updated = putRecord(database(context), record, false) != -1;
+        }
+        if (!updated) return false;
+
+        if (!trimmedImagePath.isEmpty() && !previousImagePath.isEmpty()) {
+            deleteOldReceiptIfSafe(context, previousImagePath, trimmedImagePath);
+        }
+        PaymentTrackingEventBus.notifyRecordsChanged();
+        return true;
+    }
+
     static synchronized boolean setReceived(Context context, String id, boolean received) {
         return updateRecord(context, id, record -> {
             try {
@@ -425,6 +465,23 @@ final class PaymentTrackingStore {
             try { new File(path).delete(); }
             catch (Exception ignored) {}
         }
+    }
+
+    private static void deleteOldReceiptIfSafe(Context context, String oldPath, String newPath) {
+        if (oldPath == null || oldPath.trim().isEmpty()) return;
+        if (oldPath.equals(newPath)) return;
+        try {
+            File receiptsDir = new File(context.getFilesDir(), "payment_receipts").getCanonicalFile();
+            File oldFile = new File(oldPath).getCanonicalFile();
+            if (newPath != null && !newPath.trim().isEmpty()) {
+                File newFile = new File(newPath).getCanonicalFile();
+                if (oldFile.equals(newFile)) return;
+            }
+            String receiptsPrefix = receiptsDir.getPath() + File.separator;
+            if (oldFile.getPath().startsWith(receiptsPrefix) && oldFile.isFile()) {
+                oldFile.delete();
+            }
+        } catch (Exception ignored) {}
     }
 
     private static String normalizePhone(String phone) {

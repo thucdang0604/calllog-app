@@ -60,9 +60,11 @@ class OrderScanCaptureActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_SESSION_ID = "payment_session_id"
         const val EXTRA_PHONE = "payment_phone"
+        const val EXTRA_AMOUNT = "payment_amount"
         const val EXTRA_MESSAGE = "payment_message"
         const val EXTRA_QR_IMAGE_PATH = "payment_qr_image_path"
         const val EXTRA_RETURN_TO_CHAT = "payment_return_to_chat"
+        const val EXTRA_RECAPTURE_ONLY = "recapture_only"
 
         private const val TAG = "OrderScanCapture"
         private const val CAMERA_PERMISSION_REQUEST = 2401
@@ -72,13 +74,19 @@ class OrderScanCaptureActivity : AppCompatActivity() {
 
     private val sessionId: String by lazy { intent.getStringExtra(EXTRA_SESSION_ID).orEmpty() }
     private val phone: String by lazy { intent.getStringExtra(EXTRA_PHONE).orEmpty() }
+    private val amount: String by lazy { intent.getStringExtra(EXTRA_AMOUNT).orEmpty() }
     private val smsMessage: String by lazy { intent.getStringExtra(EXTRA_MESSAGE).orEmpty() }
+    private val recaptureOnly: Boolean by lazy { intent.getBooleanExtra(EXTRA_RECAPTURE_ONLY, false) }
+    private val returnToChat: Boolean by lazy {
+        !recaptureOnly && intent.getBooleanExtra(EXTRA_RETURN_TO_CHAT, false)
+    }
 
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val statusHandler = Handler(Looper.getMainLooper())
     private val isAnalyzing = AtomicBoolean(false)
     private val captureStarted = AtomicBoolean(false)
     private val zaloFlowFinished = AtomicBoolean(false)
+    private val cancelledByUser = AtomicBoolean(false)
 
     private val barcodeScannerDelegate = lazy {
         val options = BarcodeScannerOptions.Builder()
@@ -105,6 +113,7 @@ class OrderScanCaptureActivity : AppCompatActivity() {
     private lateinit var scanMessageView: TextView
     private lateinit var closeButton: Button
     private lateinit var flashButton: ImageButton
+    private var manualCaptureButton: Button? = null
     private lateinit var resultPanel: ScrollView
     private lateinit var resultImage: ImageView
     private lateinit var resultStatus: TextView
@@ -154,7 +163,11 @@ class OrderScanCaptureActivity : AppCompatActivity() {
             return
         }
 
-        if (intent.getBooleanExtra(EXTRA_RETURN_TO_CHAT, false)) {
+        if (recaptureOnly) {
+            onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() = cancelRecapture()
+            })
+        } else if (returnToChat) {
             onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() = finishZaloFlow(null)
             })
@@ -162,6 +175,11 @@ class OrderScanCaptureActivity : AppCompatActivity() {
 
         buildScreen()
         checkCameraPermissionAndStart()
+    }
+
+    private fun cancelRecapture() {
+        cancelledByUser.set(true)
+        finish()
     }
 
     private fun buildScreen() {
@@ -203,7 +221,11 @@ class OrderScanCaptureActivity : AppCompatActivity() {
         topBar.addView(flashButton, LinearLayout.LayoutParams(dp(44), dp(44)))
 
         val instruction = TextView(this).apply {
-            text = "Quét QR / mã vạch đơn"
+            text = if (recaptureOnly) {
+                "Quét bù mã đơn & chụp lại ảnh POD"
+            } else {
+                "Quét QR / mã vạch đơn"
+            }
             setTextColor(Color.WHITE)
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
@@ -219,7 +241,11 @@ class OrderScanCaptureActivity : AppCompatActivity() {
         )
 
         closeButton = Button(this).apply {
-            text = if (intent.getBooleanExtra(EXTRA_RETURN_TO_CHAT, false)) "Bỏ qua" else "Đóng"
+            text = when {
+                recaptureOnly -> "Hủy"
+                returnToChat -> "Bỏ qua"
+                else -> "Đóng"
+            }
             setTextColor(Color.WHITE)
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
@@ -231,10 +257,10 @@ class OrderScanCaptureActivity : AppCompatActivity() {
             setPadding(dp(14), dp(8), dp(14), dp(8))
             background = roundedBackground(Color.argb(200, 38, 50, 56), 12)
             setOnClickListener {
-                if (intent.getBooleanExtra(EXTRA_RETURN_TO_CHAT, false)) {
-                    finishZaloFlow(null)
-                } else {
-                    finish()
+                when {
+                    recaptureOnly -> cancelRecapture()
+                    returnToChat -> finishZaloFlow(null)
+                    else -> finish()
                 }
             }
         }
@@ -264,20 +290,85 @@ class OrderScanCaptureActivity : AppCompatActivity() {
             FrameLayout.LayoutParams(dp(300), dp(170), Gravity.CENTER)
         )
 
+        val bottomContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+
+        if (recaptureOnly) {
+            val contextLabel = listOf(phone.trim(), amount.trim())
+                .filter { it.isNotEmpty() }
+                .joinToString(" · ")
+            if (contextLabel.isNotEmpty()) {
+                val contextView = TextView(this).apply {
+                    text = contextLabel
+                    setTextColor(Color.WHITE)
+                    textSize = 13f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    setPadding(dp(12), dp(6), dp(12), dp(6))
+                    background = roundedBackground(Color.argb(175, 0, 0, 0), 10)
+                }
+                bottomContainer.addView(
+                    contextView,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(8) }
+                )
+            }
+        }
+
         scanMessageView = TextView(this).apply {
-            text = "Đưa mã vào khung để quét"
+            text = if (recaptureOnly) {
+                "Đưa mã vào khung để quét tự động\nhoặc bấm Chụp ảnh ngay nếu mã mờ"
+            } else {
+                "Đưa mã vào khung để quét"
+            }
             setTextColor(Color.WHITE)
             textSize = 14f
             gravity = Gravity.CENTER
             setPadding(dp(16), dp(10), dp(16), dp(10))
             background = roundedBackground(Color.argb(190, 0, 0, 0), 10)
         }
-        val scanMessageParams = FrameLayout.LayoutParams(
+        bottomContainer.addView(
+            scanMessageView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        if (recaptureOnly) {
+            manualCaptureButton = Button(this).apply {
+                text = "Chụp ảnh ngay"
+                setTextColor(Color.WHITE)
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                isAllCaps = false
+                setPadding(dp(20), dp(12), dp(20), dp(12))
+                background = roundedBackground(Color.rgb(0, 137, 123), 12)
+                setOnClickListener {
+                    if (!cancelledByUser.get() && captureStarted.compareAndSet(false, true)) {
+                        captureAfterScan("")
+                    }
+                }
+            }
+            bottomContainer.addView(
+                manualCaptureButton,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(10) }
+            )
+        }
+
+        val bottomContainerParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM
         ).apply { setMargins(dp(22), 0, dp(22), dp(34)) }
-        previewFrame.addView(scanMessageView, scanMessageParams)
+        previewFrame.addView(bottomContainer, bottomContainerParams)
 
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, windowInsets ->
             val insets = windowInsets.getInsets(
@@ -289,8 +380,8 @@ class OrderScanCaptureActivity : AppCompatActivity() {
                 dp(16) + insets.right,
                 dp(10)
             )
-            scanMessageParams.bottomMargin = dp(24) + insets.bottom
-            scanMessageView.layoutParams = scanMessageParams
+            bottomContainerParams.bottomMargin = dp(24) + insets.bottom
+            bottomContainer.layoutParams = bottomContainerParams
             resultPanel.setPadding(
                 insets.left,
                 insets.top,
@@ -468,7 +559,7 @@ class OrderScanCaptureActivity : AppCompatActivity() {
     }
 
     private fun analyzeFrame(imageProxy: androidx.camera.core.ImageProxy) {
-        if (captureStarted.get() || !isAnalyzing.compareAndSet(false, true)) {
+        if (cancelledByUser.get() || captureStarted.get() || !isAnalyzing.compareAndSet(false, true)) {
             imageProxy.close()
             return
         }
@@ -497,8 +588,15 @@ class OrderScanCaptureActivity : AppCompatActivity() {
                     imageProxy.close()
                     isAnalyzing.set(false)
                     val detected = orderCode?.trim().orEmpty()
-                    if (detected.isNotEmpty() && captureStarted.compareAndSet(false, true)) {
-                        runOnUiThread { captureAfterScan(detected) }
+                    if (detected.isNotEmpty()
+                        && !cancelledByUser.get()
+                        && captureStarted.compareAndSet(false, true)
+                    ) {
+                        runOnUiThread {
+                            if (!cancelledByUser.get() && !isFinishing && !isDestroyed) {
+                                captureAfterScan(detected)
+                            }
+                        }
                     }
                 }
         } catch (error: Exception) {
@@ -510,7 +608,16 @@ class OrderScanCaptureActivity : AppCompatActivity() {
 
     private fun captureAfterScan(orderCode: String) {
         imageAnalysis?.clearAnalyzer()
-        scanMessageView.text = "Đã quét ${orderCode}\nĐang chụp ảnh..."
+        val cleanOrderCode = orderCode.trim()
+        manualCaptureButton?.apply {
+            isEnabled = false
+            alpha = 0.6f
+        }
+        scanMessageView.text = if (cleanOrderCode.isNotEmpty()) {
+            "Đã quét $cleanOrderCode\nĐang chụp ảnh..."
+        } else {
+            "Đang chụp ảnh POD..."
+        }
 
         val capture = imageCapture
         if (capture == null) {
@@ -533,13 +640,81 @@ class OrderScanCaptureActivity : AppCompatActivity() {
             ContextCompat.getMainExecutor(this),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onError(exception: ImageCaptureException) {
+                    rawFile.delete()
                     Log.e(TAG, "Chụp ảnh đơn hàng thất bại", exception)
-                    resetScanner("Chụp ảnh lỗi, hãy quét lại")
+                    if (!cancelledByUser.get()) {
+                        resetScanner(
+                            if (recaptureOnly) "Chụp ảnh lỗi, hãy thử lại"
+                            else "Chụp ảnh lỗi, hãy quét lại"
+                        )
+                    }
                 }
 
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    if (recaptureOnly && (cancelledByUser.get() || isFinishing || isDestroyed)) {
+                        rawFile.delete()
+                        return
+                    }
                     val capturedAt = System.currentTimeMillis()
-                    scanMessageView.text = "Đã quét $orderCode\nĐang tối ưu ảnh..."
+                    scanMessageView.text = if (cleanOrderCode.isNotEmpty()) {
+                        "Đã quét $cleanOrderCode\nĐang tối ưu ảnh..."
+                    } else {
+                        "Đang tối ưu ảnh POD..."
+                    }
+
+                    if (recaptureOnly) {
+                        try {
+                            cameraExecutor.execute {
+                                if (cancelledByUser.get()) {
+                                    rawFile.delete()
+                                    return@execute
+                                }
+                                val savedFile = try {
+                                    optimizeCapturedImage(rawFile, outputFile)
+                                } catch (error: Exception) {
+                                    Log.w(TAG, "Không nén được ảnh, giữ ảnh gốc", error)
+                                    rawFile
+                                }
+                                if (cancelledByUser.get()) {
+                                    savedFile.delete()
+                                    if (rawFile != savedFile) rawFile.delete()
+                                    return@execute
+                                }
+                                val appContext = applicationContext
+                                val updated = PaymentTrackingStore.updateOrderCapture(
+                                    appContext,
+                                    sessionId,
+                                    cleanOrderCode,
+                                    savedFile.absolutePath,
+                                    capturedAt
+                                )
+                                if (updated) {
+                                    FloatingWindowService.refreshPaymentQueueIfVisible()
+                                } else {
+                                    savedFile.delete()
+                                    if (rawFile != savedFile) rawFile.delete()
+                                }
+                                runOnUiThread {
+                                    if (isFinishing || isDestroyed) return@runOnUiThread
+                                    val toastText = when {
+                                        !updated -> "Không tìm thấy khoản để cập nhật ảnh POD"
+                                        cleanOrderCode.isNotEmpty() -> "Đã cập nhật mã đơn & ảnh POD"
+                                        else -> "Đã cập nhật ảnh POD"
+                                    }
+                                    Toast.makeText(
+                                        this@OrderScanCaptureActivity,
+                                        toastText,
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    finish()
+                                }
+                            }
+                        } catch (_: RejectedExecutionException) {
+                            rawFile.delete()
+                        }
+                        return
+                    }
+
                     try {
                         cameraExecutor.execute {
                             val savedFile = try {
@@ -555,7 +730,7 @@ class OrderScanCaptureActivity : AppCompatActivity() {
                             PaymentTrackingStore.setOrderCapture(
                                 appContext,
                                 sessionId,
-                                orderCode,
+                                cleanOrderCode,
                                 savedFile.absolutePath,
                                 capturedAt
                             )
@@ -566,10 +741,10 @@ class OrderScanCaptureActivity : AppCompatActivity() {
                             }
                             runOnUiThread {
                                 if (isFinishing || isDestroyed) return@runOnUiThread
-                                if (intent.getBooleanExtra(EXTRA_RETURN_TO_CHAT, false)) {
-                                    finishZaloFlow(orderCode)
+                                if (returnToChat) {
+                                    finishZaloFlow(cleanOrderCode)
                                 } else {
-                                    showCapturedResult(savedFile, orderCode)
+                                    showCapturedResult(savedFile, cleanOrderCode)
                                 }
                             }
                         }
@@ -577,17 +752,17 @@ class OrderScanCaptureActivity : AppCompatActivity() {
                         PaymentTrackingStore.setOrderCapture(
                             applicationContext,
                             sessionId,
-                            orderCode,
+                            cleanOrderCode,
                             rawFile.absolutePath,
                             capturedAt
                         )
                         PaymentTrackingEventBus.notifyRecordsChanged()
                         FloatingWindowService.refreshPaymentQueueIfVisible()
                         if (!isFinishing && !isDestroyed) {
-                            if (intent.getBooleanExtra(EXTRA_RETURN_TO_CHAT, false)) {
-                                finishZaloFlow(orderCode)
+                            if (returnToChat) {
+                                finishZaloFlow(cleanOrderCode)
                             } else {
-                                showCapturedResult(rawFile, orderCode)
+                                showCapturedResult(rawFile, cleanOrderCode)
                             }
                         }
                     }
@@ -848,6 +1023,10 @@ class OrderScanCaptureActivity : AppCompatActivity() {
         captureStarted.set(false)
         runOnUiThread {
             scanMessageView.text = message
+            manualCaptureButton?.apply {
+                isEnabled = true
+                alpha = 1f
+            }
             imageAnalysis?.setAnalyzer(cameraExecutor) { imageProxy -> analyzeFrame(imageProxy) }
         }
     }

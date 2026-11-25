@@ -259,6 +259,9 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
             case "savePaymentTrackingImage":
                 savePaymentTrackingImage(call, result);
                 break;
+            case "recapturePaymentOrder":
+                recapturePaymentOrder(call, result);
+                break;
             case "setPaymentTrackingStatus":
                 setPaymentTrackingStatus(call, result);
                 break;
@@ -1126,6 +1129,57 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                 mainHandler.post(() -> result.success(uriText));
             } catch (Exception e) {
                 mainHandler.post(() -> result.error("SAVE_PAYMENT_IMAGE_ERROR", e.getMessage(), null));
+            }
+        });
+    }
+
+    private void recapturePaymentOrder(MethodCall call, Result result) {
+        final String rawId = call.argument("id");
+        final String id = rawId == null ? "" : rawId.trim();
+        if (id.isEmpty()) {
+            result.error("INVALID_ARGUMENT", "Thiếu mã khoản cần chụp lại POD", null);
+            return;
+        }
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(false);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                final JSONObject record = PaymentTrackingStore.findRecord(appContext, id);
+                if (record == null) {
+                    mainHandler.post(() -> result.success(false));
+                    return;
+                }
+                final String phone = record.optString("phone", "");
+                final String amount = record.optString("amount", "");
+                final String message = record.optString("message", "");
+                mainHandler.post(() -> {
+                    try {
+                        Context launcher = activity != null ? activity : appContext;
+                        Intent intent = new Intent(launcher, OrderScanCaptureActivity.class);
+                        intent.putExtra(OrderScanCaptureActivity.EXTRA_SESSION_ID, id);
+                        intent.putExtra(OrderScanCaptureActivity.EXTRA_RECAPTURE_ONLY, true);
+                        intent.putExtra(OrderScanCaptureActivity.EXTRA_PHONE, phone);
+                        intent.putExtra(OrderScanCaptureActivity.EXTRA_AMOUNT, amount);
+                        intent.putExtra(OrderScanCaptureActivity.EXTRA_MESSAGE, message);
+                        if (activity == null) {
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        }
+                        launcher.startActivity(intent);
+                        result.success(true);
+                    } catch (Exception error) {
+                        Log.e("CallLogManagerPlugin", "Không thể mở camera chụp lại POD", error);
+                        result.error(
+                            "RECAPTURE_ERROR",
+                            "Không thể mở camera chụp lại POD: " + error.getMessage(),
+                            null
+                        );
+                    }
+                });
+            } catch (Exception e) {
+                mainHandler.post(() -> result.error("RECAPTURE_ERROR", e.getMessage(), null));
             }
         });
     }

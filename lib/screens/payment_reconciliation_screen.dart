@@ -34,6 +34,16 @@ String _zaloStatusLabel(String status) {
   }
 }
 
+void _evictCachedReceiptImage(String path, {int? cacheWidth}) {
+  final trimmed = path.trim();
+  if (trimmed.isEmpty) return;
+  final provider = FileImage(File(trimmed));
+  PaintingBinding.instance.imageCache.evict(provider, includeLive: true);
+  if (cacheWidth != null && cacheWidth > 0) {
+    ResizeImage(provider, width: cacheWidth).evict();
+  }
+}
+
 class PaymentReconciliationScreen extends StatefulWidget {
   const PaymentReconciliationScreen({super.key, this.embedded = false});
 
@@ -46,7 +56,7 @@ class PaymentReconciliationScreen extends StatefulWidget {
 
 class _PaymentReconciliationScreenState
     extends State<PaymentReconciliationScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   static const MethodChannel _channel = MethodChannel('call_log_manager');
   static const EventChannel _paymentEvents = EventChannel(
     'call_log_manager/payment_tracking_events',
@@ -57,6 +67,9 @@ class _PaymentReconciliationScreenState
   late TabController _tabController;
   String _channelFilter = 'all';
   StreamSubscription<dynamic>? _paymentEventsSubscription;
+  final StreamController<void> _recordUpdatesController =
+      StreamController<void>.broadcast();
+  bool _pendingRecaptureRefresh = false;
   bool _isLoading = true;
   bool _backupBusy = false;
   String? _error;
@@ -135,20 +148,36 @@ class _PaymentReconciliationScreenState
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _tabController = TabController(length: 3, vsync: this);
     _loadRecords();
     _paymentEventsSubscription = _paymentEvents.receiveBroadcastStream().listen(
-      (_) => _loadRecords(showLoading: false),
+      (_) {
+        _loadRecords(showLoading: false);
+        if (!_recordUpdatesController.isClosed) {
+          _recordUpdatesController.add(null);
+        }
+      },
       onError: (_) {},
     );
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _paymentEventsSubscription?.cancel();
+    _recordUpdatesController.close();
     _searchController.dispose();
     _tabController.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _pendingRecaptureRefresh) {
+      _pendingRecaptureRefresh = false;
+      _loadRecords(showLoading: false);
+    }
   }
 
   Future<void> _loadRecords({bool showLoading = true}) async {
@@ -171,6 +200,28 @@ class _PaymentReconciliationScreenState
             ..sort((a, b) => b.sortTime.compareTo(a.sortTime));
 
       if (!mounted) return;
+      final previousById = <String, _PaymentRecord>{
+        for (final existing in _records) existing.id: existing,
+      };
+      final thumbCacheWidth =
+          (48 * MediaQuery.of(context).devicePixelRatio).round();
+      for (final updated in records) {
+        final previous = previousById[updated.id];
+        if (previous == null) continue;
+        if (previous.imagePath != updated.imagePath ||
+            previous.capturedAt != updated.capturedAt) {
+          _evictCachedReceiptImage(
+            previous.imagePath,
+            cacheWidth: thumbCacheWidth,
+          );
+          if (updated.hasImage) {
+            _evictCachedReceiptImage(
+              updated.imagePath,
+              cacheWidth: thumbCacheWidth,
+            );
+          }
+        }
+      }
       setState(() {
         _records = records;
         _isLoading = false;
@@ -335,10 +386,38 @@ class _PaymentReconciliationScreenState
             record.amountValue,
             fallback: record.amount,
           ),
+          updatesStream: _recordUpdatesController.stream,
         ),
       ),
     );
     await _loadRecords(showLoading: false);
+  }
+
+  Future<void> _recapturePod(_PaymentRecord record) async {
+    try {
+      _pendingRecaptureRefresh = true;
+      final launched = await _channel.invokeMethod<bool>(
+        'recapturePaymentOrder',
+        {'id': record.id},
+      );
+      if (launched == true) {
+        await _loadRecords(showLoading: false);
+      } else {
+        _pendingRecaptureRefresh = false;
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Không tìm thấy khoản chuyển khoản để chụp lại POD.'),
+          ),
+        );
+      }
+    } catch (error) {
+      _pendingRecaptureRefresh = false;
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không mở được camera chụp lại POD: $error')),
+      );
+    }
   }
 
   Future<void> _openConversation(_PaymentRecord record) async {
@@ -1220,11 +1299,12 @@ class _PaymentReconciliationScreenState
     final lastFour = phoneDigits.length <= 4
         ? phoneDigits
         : phoneDigits.substring(phoneDigits.length - 4);
-    final leading = record.imagePath.isNotEmpty
+    final leading = record.hasImage
         ? ClipRRect(
             borderRadius: BorderRadius.circular(8),
             child: Image.file(
               File(record.imagePath),
+              key: ValueKey('${record.imagePath}_${record.capturedAt}'),
               width: 48,
               height: 48,
               cacheWidth: (48 * MediaQuery.of(context).devicePixelRatio)
@@ -1410,13 +1490,25 @@ class _PaymentReconciliationScreenState
               constraints: const BoxConstraints(minWidth: 32, minHeight: 36),
               icon: Icon(Icons.more_vert, size: 20, color: Colors.grey.shade700),
               onSelected: (action) {
-                if (action == 'uncheck_received') {
+                if (action == 'recapture_pod') {
+                  _recapturePod(record);
+                } else if (action == 'uncheck_received') {
                   _setReceived(record, false);
                 } else if (action == 'delete') {
                   _deleteRecord(record);
                 }
               },
               itemBuilder: (_) => [
+                const PopupMenuItem(
+                  value: 'recapture_pod',
+                  child: Row(
+                    children: [
+                      Icon(Icons.camera_alt_outlined, size: 18),
+                      SizedBox(width: 8),
+                      Text('Quét bù / Chụp lại POD'),
+                    ],
+                  ),
+                ),
                 if (status == 'received')
                   const PopupMenuItem(
                     value: 'uncheck_received',
@@ -1506,6 +1598,7 @@ class _PaymentRecord {
     required this.message,
     required this.orderCode,
     required this.imagePath,
+    required this.capturedAt,
     required this.customerReplied,
     required this.replyPhone,
     required this.replyMessage,
@@ -1522,12 +1615,14 @@ class _PaymentRecord {
   bool get isPending => status == 'pending';
   bool get isReceived => status == 'received';
   bool get isDone => status == 'done';
+  bool get hasImage => imagePath.trim().isNotEmpty;
   final String smsStatus;
   final String deliveryStatus;
   final int createdAt;
   final String message;
   final String orderCode;
   final String imagePath;
+  final int capturedAt;
   final bool customerReplied;
   final String replyPhone;
   final String replyMessage;
@@ -1552,6 +1647,7 @@ class _PaymentRecord {
       message: map['message']?.toString() ?? '',
       orderCode: map['orderCode']?.toString() ?? '',
       imagePath: map['imagePath']?.toString() ?? '',
+      capturedAt: (map['capturedAt'] as num?)?.toInt() ?? 0,
       customerReplied: map['customerReplied'] == true,
       replyPhone: map['replyPhone']?.toString() ?? '',
       replyMessage: map['replyMessage']?.toString() ?? '',
@@ -1565,11 +1661,13 @@ class _PaymentRecordDetailsScreen extends StatefulWidget {
     required this.record,
     required this.channel,
     required this.amountText,
+    this.updatesStream,
   });
 
   final _PaymentRecord record;
   final MethodChannel channel;
   final String amountText;
+  final Stream<void>? updatesStream;
 
   @override
   State<_PaymentRecordDetailsScreen> createState() =>
@@ -1577,33 +1675,99 @@ class _PaymentRecordDetailsScreen extends StatefulWidget {
 }
 
 class _PaymentRecordDetailsScreenState
-    extends State<_PaymentRecordDetailsScreen> {
+    extends State<_PaymentRecordDetailsScreen>
+    with WidgetsBindingObserver {
   bool _isSavingImage = false;
+  bool _isLaunchingRecapture = false;
+  bool _pendingRecaptureRefresh = false;
+  StreamSubscription<void>? _updatesSubscription;
+  int? _lastImageCacheWidth;
   late _PaymentRecord _record;
 
   @override
   void initState() {
     super.initState();
     _record = widget.record;
+    WidgetsBinding.instance.addObserver(this);
+    _updatesSubscription = widget.updatesStream?.listen((_) {
+      _refreshRecord();
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _updatesSubscription?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _pendingRecaptureRefresh) {
+      _pendingRecaptureRefresh = false;
+      _refreshRecord();
+    }
   }
 
   Future<void> _refreshRecord() async {
-    final records = await widget.channel.invokeListMethod<dynamic>(
-      'getPaymentTrackingRecords',
-    );
-    _PaymentRecord? match;
-    for (final item in records ?? const <dynamic>[]) {
-      if (item is Map<dynamic, dynamic>) {
-        final candidate = _PaymentRecord.fromMap(item);
-        if (candidate.id == _record.id) {
-          match = candidate;
-          break;
+    try {
+      final records = await widget.channel.invokeListMethod<dynamic>(
+        'getPaymentTrackingRecords',
+      );
+      _PaymentRecord? match;
+      for (final item in records ?? const <dynamic>[]) {
+        if (item is Map<dynamic, dynamic>) {
+          final candidate = _PaymentRecord.fromMap(item);
+          if (candidate.id == _record.id) {
+            match = candidate;
+            break;
+          }
         }
       }
-    }
-    final refreshedRecord = match;
-    if (refreshedRecord != null && mounted) {
-      setState(() => _record = refreshedRecord);
+      final refreshedRecord = match;
+      if (refreshedRecord != null && mounted) {
+        final oldPath = _record.imagePath;
+        final newPath = refreshedRecord.imagePath;
+        if (oldPath != newPath ||
+            _record.capturedAt != refreshedRecord.capturedAt) {
+          _evictCachedReceiptImage(oldPath, cacheWidth: _lastImageCacheWidth);
+          if (refreshedRecord.hasImage) {
+            _evictCachedReceiptImage(newPath, cacheWidth: _lastImageCacheWidth);
+          }
+        }
+        setState(() => _record = refreshedRecord);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _recapturePod() async {
+    if (_isLaunchingRecapture) return;
+    setState(() => _isLaunchingRecapture = true);
+    try {
+      _pendingRecaptureRefresh = true;
+      final launched = await widget.channel.invokeMethod<bool>(
+        'recapturePaymentOrder',
+        {'id': _record.id},
+      );
+      if (launched == true) {
+        await _refreshRecord();
+      } else {
+        _pendingRecaptureRefresh = false;
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Không tìm thấy khoản chuyển khoản để chụp lại POD.'),
+          ),
+        );
+      }
+    } catch (error) {
+      _pendingRecaptureRefresh = false;
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không mở được camera chụp lại POD: $error')),
+      );
+    } finally {
+      if (mounted) setState(() => _isLaunchingRecapture = false);
     }
   }
 
@@ -1724,6 +1888,7 @@ class _PaymentRecordDetailsScreenState
   @override
   Widget build(BuildContext context) {
     final record = _record;
+    final hasImage = record.hasImage;
     final photoHeight = (MediaQuery.of(context).size.height * 0.5)
         .clamp(240.0, 480.0)
         .toDouble();
@@ -1733,6 +1898,7 @@ class _PaymentRecordDetailsScreenState
             .round()
             .clamp(1, 2048)
             .toInt();
+    _lastImageCacheWidth = imageCacheWidth;
 
     return Scaffold(
       appBar: AppBar(
@@ -1747,45 +1913,100 @@ class _PaymentRecordDetailsScreenState
         children: [
           Card(
             clipBehavior: Clip.antiAlias,
-            child: record.imagePath.isEmpty
-                ? SizedBox(
-                    height: 180,
-                    child: Center(
-                      child: Text(
-                        record.channel == 'zalo'
-                            ? 'Chưa quét ảnh đơn hàng cho khoản Zalo này.'
-                            : 'Khoản này chưa có ảnh đơn hàng.',
-                      ),
+            child: !hasImage
+                ? Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 28,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.receipt_long_outlined,
+                          size: 36,
+                          color: Colors.grey.shade500,
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          record.channel == 'zalo'
+                              ? 'Chưa quét ảnh đơn hàng cho khoản Zalo này.'
+                              : 'Khoản này chưa có ảnh đơn hàng.',
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 14),
+                        FilledButton.icon(
+                          onPressed: _isLaunchingRecapture
+                              ? null
+                              : _recapturePod,
+                          icon: const Icon(Icons.camera_alt_outlined),
+                          label: const Text('Quét bù mã & ảnh POD'),
+                        ),
+                      ],
                     ),
                   )
-                : SizedBox(
-                    width: double.infinity,
-                    height: photoHeight,
-                    child: InteractiveViewer(
-                      minScale: 0.8,
-                      maxScale: 5,
-                      child: Image.file(
-                        File(record.imagePath),
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
                         width: double.infinity,
                         height: photoHeight,
-                        cacheWidth: imageCacheWidth,
-                        fit: BoxFit.contain,
-                        errorBuilder: (_, __, ___) => const Center(
-                          child: Padding(
-                            padding: EdgeInsets.all(20),
-                            child: Text(
-                              'Không đọc được ảnh trên thiết bị. Có thể ảnh đã bị xóa hoặc bản ghi được tạo trước khi lưu ảnh được bật.',
-                              textAlign: TextAlign.center,
+                        child: InteractiveViewer(
+                          minScale: 0.8,
+                          maxScale: 5,
+                          child: Image.file(
+                            File(record.imagePath),
+                            key: ValueKey(
+                              '${record.imagePath}_${record.capturedAt}',
+                            ),
+                            width: double.infinity,
+                            height: photoHeight,
+                            cacheWidth: imageCacheWidth,
+                            fit: BoxFit.contain,
+                            errorBuilder: (_, __, ___) => const Center(
+                              child: Padding(
+                                padding: EdgeInsets.all(20),
+                                child: Text(
+                                  'Không đọc được ảnh trên thiết bị. Có thể ảnh đã bị xóa hoặc bản ghi được tạo trước khi lưu ảnh được bật.',
+                                  textAlign: TextAlign.center,
+                                ),
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
+                      const Divider(height: 1),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            onPressed: _isLaunchingRecapture
+                                ? null
+                                : _recapturePod,
+                            icon: const Icon(Icons.camera_alt_outlined),
+                            label: const Text('Chụp lại / Thay ảnh POD'),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
           ),
           Card(
             child: Column(
               children: [
+                ListTile(
+                  leading: const Icon(Icons.qr_code_2_outlined),
+                  title: const Text('Mã đơn'),
+                  subtitle: Text(
+                    record.orderCode.isEmpty
+                        ? 'Chưa quét mã đơn'
+                        : record.orderCode,
+                  ),
+                ),
                 ListTile(
                   leading: const Icon(Icons.phone_outlined),
                   title: const Text('Số điện thoại'),
@@ -1975,7 +2196,7 @@ class _PaymentRecordDetailsScreenState
                 icon: const Icon(Icons.edit_note_outlined),
                 label: const Text('Ghi nội dung khách phản hồi'),
               ),
-            if (record.imagePath.isNotEmpty)
+            if (hasImage)
               FilledButton.icon(
                 onPressed: _isSavingImage ? null : _saveImage,
                 icon: _isSavingImage
