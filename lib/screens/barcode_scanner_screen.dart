@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../models/scanned_barcode_item.dart';
 import '../services/app_settings_service.dart';
 import '../services/barcode_scanner_service.dart';
+import '../widgets/pinned_sliver_header.dart';
 
 enum _BarcodeSectionTab { today, shared, archive }
 
@@ -1335,474 +1336,630 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
           ? const Center(child: CircularProgressIndicator())
           : Column(
               children: [
-                // Top Action Dashboard Card
-                Container(
-                  margin: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(14),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.05),
-                        blurRadius: 8,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
-                    border: Border.all(
-                      color: Colors.purple.withValues(alpha: 0.2),
-                    ),
-                  ),
-                  child: Column(
-                    children: [
-                      SizedBox(
-                        width: double.infinity,
-                        height: 46,
-                        child: ElevatedButton.icon(
-                          onPressed: _startScanning,
-                          icon: const Icon(Icons.qr_code_scanner, size: 22),
-                          label: const Text(
-                            'BẮT ĐẦU QUÉT MÃ',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 15,
-                            ),
-                          ),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.purple.shade700,
-                            foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: filteredVisible.isNotEmpty
-                                  ? () => _copyItems(
-                                        filteredVisible,
-                                        customMessage:
-                                            '📋 Đã sao chép ${filteredVisible.length} mã!',
-                                        moveToSharedIfPending: _activeTab ==
-                                            _BarcodeSectionTab.today,
-                                      )
-                                  : null,
-                              icon: const Icon(Icons.copy_rounded, size: 15),
-                              label: const Text(
-                                'Copy lọc',
-                                style: TextStyle(fontSize: 12),
-                              ),
-                              style: OutlinedButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(vertical: 7),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: filteredVisible.isNotEmpty
-                                  ? () => _shareItems(
-                                        filteredVisible,
-                                        title: switch (_activeTab) {
-                                          _BarcodeSectionTab.today =>
-                                            'MÃ QUÉT HÔM NAY',
-                                          _BarcodeSectionTab.shared =>
-                                            'MÃ ĐÃ CHIA SẺ',
-                                          _BarcodeSectionTab.archive =>
-                                            'MÃ QUÉT LƯU TRỮ',
-                                        },
-                                        moveToSharedIfPending: _activeTab ==
-                                            _BarcodeSectionTab.today,
-                                      )
-                                  : null,
-                              icon: const Icon(Icons.share_rounded, size: 15),
-                              label: const Text(
-                                'Chia sẻ',
-                                style: TextStyle(fontSize: 12),
-                              ),
-                              style: OutlinedButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(vertical: 7),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          OutlinedButton.icon(
-                            onPressed: _showAddManualCodeDialog,
-                            icon: const Icon(Icons.add, size: 15),
-                            label: const Text(
-                              'Thêm tay',
-                              style: TextStyle(fontSize: 12),
-                            ),
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 7,
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-
-                // Daily Split Tabs: Hôm nay vs Đã chia sẻ vs Lưu trữ
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: _buildDayTabButton(
-                          label: 'Hôm nay (${partitioned.today.length})',
-                          icon: Icons.today_outlined,
-                          selected: _activeTab == _BarcodeSectionTab.today,
-                          onTap: () => _switchTab(_BarcodeSectionTab.today),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: _buildDayTabButton(
-                          label: 'Đã chia sẻ (${partitioned.shared.length})',
-                          icon: Icons.check_circle_outline,
-                          selected: _activeTab == _BarcodeSectionTab.shared,
-                          onTap: () => _switchTab(_BarcodeSectionTab.shared),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: _buildDayTabButton(
-                          label: 'Lưu trữ (${partitioned.archive.length})',
-                          icon: Icons.archive_outlined,
-                          selected: _activeTab == _BarcodeSectionTab.archive,
-                          onTap: () => _switchTab(_BarcodeSectionTab.archive),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 6),
-
-                // Search & Select Toggle Row
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 2,
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _searchController,
-                          decoration: InputDecoration(
-                            hintText: switch (_activeTab) {
-                              _BarcodeSectionTab.today => 'Tìm mã hôm nay...',
-                              _BarcodeSectionTab.shared =>
-                                'Tìm mã đã chia sẻ...',
-                              _BarcodeSectionTab.archive =>
-                                'Tìm mã trong lưu trữ...',
-                            },
-                            prefixIcon: const Icon(Icons.search, size: 20),
-                            isDense: true,
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 8,
-                            ),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(10),
-                              borderSide: BorderSide(
-                                color: Colors.grey.shade300,
-                              ),
-                            ),
-                            suffixIcon: _searchQuery.isNotEmpty
-                                ? IconButton(
-                                    icon: const Icon(Icons.clear, size: 18),
-                                    onPressed: () {
-                                      _searchController.clear();
-                                      setState(() => _searchQuery = '');
-                                    },
-                                  )
-                                : null,
-                          ),
-                          onChanged: (val) =>
-                              setState(() => _searchQuery = val),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      FilterChip(
-                        selected: _isSelectionMode,
-                        label: Text(
-                          _isSelectionMode ? 'Đang chọn' : 'Chọn mã',
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                        avatar: Icon(
-                          _isSelectionMode
-                              ? Icons.check_box
-                              : Icons.check_box_outline_blank,
-                          size: 16,
-                        ),
-                        onSelected: (_) => _toggleSelectionMode(),
-                      ),
-                    ],
-                  ),
-                ),
-
-                // Filter Tabs (All, QR, Barcode)
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 4,
-                  ),
-                  child: Row(
-                    children: [
-                      ChoiceChip(
-                        label: Text('Tất cả ($tabTotalCount)'),
-                        selected: _selectedFilter == 'all',
-                        onSelected: (_) =>
-                            setState(() => _selectedFilter = 'all'),
-                      ),
-                      const SizedBox(width: 6),
-                      ChoiceChip(
-                        label: Text('QR Code ($tabQrCount)'),
-                        selected: _selectedFilter == 'qr',
-                        onSelected: (_) =>
-                            setState(() => _selectedFilter = 'qr'),
-                      ),
-                      const SizedBox(width: 6),
-                      ChoiceChip(
-                        label: Text('Mã vạch ($tabBarcodeCount)'),
-                        selected: _selectedFilter == 'barcode',
-                        onSelected: (_) =>
-                            setState(() => _selectedFilter = 'barcode'),
-                      ),
-                    ],
-                  ),
-                ),
-
-                // Contextual Multi-Select Action Bar
-                if (_isSelectionMode)
-                  Container(
-                    margin: const EdgeInsets.fromLTRB(16, 2, 16, 6),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.purple.shade50,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: Colors.purple.shade200),
-                    ),
-                    child: Row(
-                      children: [
-                        TextButton(
-                          onPressed: filteredVisible.isEmpty
-                              ? null
-                              : () => _selectOrClearVisible(filteredVisible),
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 6),
-                            minimumSize: Size.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                          child: Text(
-                            filteredVisible.isNotEmpty &&
-                                    filteredVisible
-                                        .every((e) => _selectedIds.contains(e.id))
-                                ? 'Bỏ chọn'
-                                : 'Chọn tất cả (${filteredVisible.length})',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                        const Spacer(),
-                        ElevatedButton.icon(
-                          onPressed: selectedItems.isEmpty
-                              ? null
-                              : () => _copyItems(
-                                    selectedItems,
-                                    customMessage:
-                                        '📋 Đã copy ${selectedItems.length} mã đã chọn!',
-                                    exitSelection: true,
-                                    moveToSharedIfPending: _activeTab !=
-                                        _BarcodeSectionTab.shared,
-                                  ),
-                          icon: const Icon(Icons.copy_all_rounded, size: 16),
-                          label: Text(
-                            'Copy (${selectedItems.length})',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.purple.shade700,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 6,
-                            ),
-                            minimumSize: Size.zero,
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        IconButton(
-                          tooltip: 'Chia sẻ mã đã chọn',
-                          visualDensity: VisualDensity.compact,
-                          onPressed: selectedItems.isEmpty
-                              ? null
-                              : () => _shareItems(
-                                    selectedItems,
-                                    title: 'MÃ ĐÃ CHỌN',
-                                    exitSelection: true,
-                                    moveToSharedIfPending: _activeTab !=
-                                        _BarcodeSectionTab.shared,
-                                  ),
-                          icon: const Icon(Icons.share_rounded, size: 19),
-                        ),
-                        if (_activeTab == _BarcodeSectionTab.shared)
-                          IconButton(
-                            tooltip: 'Đưa lại về Hôm nay',
-                            visualDensity: VisualDensity.compact,
-                            onPressed: selectedItems.isEmpty
-                                ? null
-                                : () => _restoreItemsToToday(
-                                      selectedItems,
-                                      exitSelection: true,
-                                    ),
-                            icon: Icon(
-                              Icons.undo_rounded,
-                              size: 19,
-                              color: Colors.orange.shade700,
-                            ),
-                          ),
-                        IconButton(
-                          tooltip: 'Xóa mã đã chọn',
-                          visualDensity: VisualDensity.compact,
-                          onPressed: selectedItems.isEmpty
-                              ? null
-                              : () => _deleteItemsBatch(
-                                    selectedItems,
-                                    dialogTitle:
-                                        'Xóa ${selectedItems.length} mã đã chọn?',
-                                    dialogBody:
-                                        'Các mã đã chọn và ảnh ngoại quan kèm theo sẽ bị xóa vĩnh viễn.',
-                                    snackMessage:
-                                        'Đã xóa ${selectedItems.length} mã đã chọn.',
-                                  ),
-                          icon: Icon(
-                            Icons.delete_outline,
-                            size: 20,
-                            color: Colors.red.shade600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                // Main List Area
                 Expanded(
-                  child: filteredVisible.isEmpty
-                      ? Center(
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 24),
+                  child: RefreshIndicator(
+                    onRefresh: _loadData,
+                    child: CustomScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      slivers: [
+                        // Collapsible Top Action Dashboard Card
+                        SliverToBoxAdapter(
+                          child: Container(
+                            margin: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(14),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.05),
+                                  blurRadius: 8,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ],
+                              border: Border.all(
+                                color: Colors.purple.withValues(alpha: 0.2),
+                              ),
+                            ),
                             child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                Icon(
-                                  switch (_activeTab) {
-                                    _BarcodeSectionTab.today =>
-                                      Icons.qr_code_scanner_rounded,
-                                    _BarcodeSectionTab.shared =>
-                                      Icons.check_circle_outline,
-                                    _BarcodeSectionTab.archive =>
-                                      Icons.inventory_2_outlined,
-                                  },
-                                  size: 60,
-                                  color: Colors.grey.shade400,
-                                ),
-                                const SizedBox(height: 12),
-                                Text(
-                                  switch (_activeTab) {
-                                    _BarcodeSectionTab.today =>
-                                      partitioned.today.isEmpty
-                                          ? 'Hôm nay chưa có mã nào chờ xử lý.'
-                                          : 'Không tìm thấy mã phù hợp hôm nay.',
-                                    _BarcodeSectionTab.shared =>
-                                      partitioned.shared.isEmpty
-                                          ? 'Chưa có mã nào được copy/chia sẻ hôm nay.'
-                                          : 'Không tìm thấy mã phù hợp trong Đã chia sẻ.',
-                                    _BarcodeSectionTab.archive =>
-                                      partitioned.archive.isEmpty
-                                          ? 'Chưa có mã nào trong lưu trữ các ngày trước.'
-                                          : 'Không tìm thấy mã phù hợp trong lưu trữ.',
-                                  },
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    color: Colors.grey.shade600,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                                if (_activeTab == _BarcodeSectionTab.today &&
-                                    partitioned.shared.isNotEmpty) ...[
-                                  const SizedBox(height: 8),
-                                  TextButton.icon(
-                                    onPressed: () =>
-                                        _switchTab(_BarcodeSectionTab.shared),
+                                SizedBox(
+                                  width: double.infinity,
+                                  height: 46,
+                                  child: ElevatedButton.icon(
+                                    onPressed: _startScanning,
                                     icon: const Icon(
-                                      Icons.check_circle_outline,
+                                      Icons.qr_code_scanner,
+                                      size: 22,
                                     ),
-                                    label: Text(
-                                      'Xem ${partitioned.shared.length} mã trong Đã chia sẻ',
+                                    label: const Text(
+                                      'BẮT ĐẦU QUÉT MÃ',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 15,
+                                      ),
+                                    ),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: Colors.purple.shade700,
+                                      foregroundColor: Colors.white,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
                                     ),
                                   ),
-                                ],
-                                if (_activeTab == _BarcodeSectionTab.today &&
-                                    partitioned.archive.isNotEmpty) ...[
-                                  const SizedBox(height: 4),
-                                  TextButton.icon(
-                                    onPressed: () =>
-                                        _switchTab(_BarcodeSectionTab.archive),
-                                    icon: const Icon(Icons.archive_outlined),
-                                    label: Text(
-                                      'Xem ${partitioned.archive.length} mã ngày trước trong Lưu trữ',
+                                ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: OutlinedButton.icon(
+                                        onPressed: filteredVisible.isNotEmpty
+                                            ? () => _copyItems(
+                                                  filteredVisible,
+                                                  customMessage:
+                                                      '📋 Đã sao chép ${filteredVisible.length} mã!',
+                                                  moveToSharedIfPending:
+                                                      _activeTab ==
+                                                      _BarcodeSectionTab.today,
+                                                )
+                                            : null,
+                                        icon: const Icon(
+                                          Icons.copy_rounded,
+                                          size: 15,
+                                        ),
+                                        label: const Text(
+                                          'Copy lọc',
+                                          style: TextStyle(fontSize: 12),
+                                        ),
+                                        style: OutlinedButton.styleFrom(
+                                          padding: const EdgeInsets.symmetric(
+                                            vertical: 7,
+                                          ),
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(
+                                              8,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: OutlinedButton.icon(
+                                        onPressed: filteredVisible.isNotEmpty
+                                            ? () => _shareItems(
+                                                  filteredVisible,
+                                                  title: switch (_activeTab) {
+                                                    _BarcodeSectionTab.today =>
+                                                      'MÃ QUÉT HÔM NAY',
+                                                    _BarcodeSectionTab.shared =>
+                                                      'MÃ ĐÃ CHIA SẺ',
+                                                    _BarcodeSectionTab.archive =>
+                                                      'MÃ QUÉT LƯU TRỮ',
+                                                  },
+                                                  moveToSharedIfPending:
+                                                      _activeTab ==
+                                                      _BarcodeSectionTab.today,
+                                                )
+                                            : null,
+                                        icon: const Icon(
+                                          Icons.share_rounded,
+                                          size: 15,
+                                        ),
+                                        label: const Text(
+                                          'Chia sẻ',
+                                          style: TextStyle(fontSize: 12),
+                                        ),
+                                        style: OutlinedButton.styleFrom(
+                                          padding: const EdgeInsets.symmetric(
+                                            vertical: 7,
+                                          ),
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(
+                                              8,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    OutlinedButton.icon(
+                                      onPressed: _showAddManualCodeDialog,
+                                      icon: const Icon(Icons.add, size: 15),
+                                      label: const Text(
+                                        'Thêm tay',
+                                        style: TextStyle(fontSize: 12),
+                                      ),
+                                      style: OutlinedButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 7,
+                                        ),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(
+                                            8,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ],
                             ),
                           ),
-                        )
-                      : _activeTab == _BarcodeSectionTab.archive
-                          ? ListView.builder(
-                              padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-                              itemCount: visibleArchiveGroups.length,
-                              itemBuilder: (context, index) =>
-                                  _buildArchiveDateSection(
-                                visibleArchiveGroups[index],
-                              ),
-                            )
-                          : ListView.builder(
-                              padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-                              itemCount: filteredVisible.length,
-                              itemBuilder: (context, index) =>
-                                  _buildBarcodeCard(filteredVisible[index]),
+                        ),
+
+                        // Collapsible Filter Chips (All, QR, Barcode)
+                        SliverToBoxAdapter(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 2,
                             ),
+                            child: Row(
+                              children: [
+                                ChoiceChip(
+                                  visualDensity: VisualDensity.compact,
+                                  label: Text('Tất cả ($tabTotalCount)'),
+                                  selected: _selectedFilter == 'all',
+                                  onSelected: (_) =>
+                                      setState(() => _selectedFilter = 'all'),
+                                ),
+                                const SizedBox(width: 6),
+                                ChoiceChip(
+                                  visualDensity: VisualDensity.compact,
+                                  label: Text('QR Code ($tabQrCount)'),
+                                  selected: _selectedFilter == 'qr',
+                                  onSelected: (_) =>
+                                      setState(() => _selectedFilter = 'qr'),
+                                ),
+                                const SizedBox(width: 6),
+                                ChoiceChip(
+                                  visualDensity: VisualDensity.compact,
+                                  label: Text('Mã vạch ($tabBarcodeCount)'),
+                                  selected: _selectedFilter == 'barcode',
+                                  onSelected: (_) => setState(
+                                    () => _selectedFilter = 'barcode',
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+
+                        // Pinned Daily Split Tabs + Search & Select Toggle
+                        SliverPersistentHeader(
+                          pinned: true,
+                          delegate: PinnedSliverHeaderDelegate(
+                            height: 98,
+                            child: Material(
+                              color: Theme.of(context).scaffoldBackgroundColor,
+                              elevation: 1,
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      16,
+                                      4,
+                                      16,
+                                      4,
+                                    ),
+                                    child: SizedBox(
+                                      height: 38,
+                                      child: Row(
+                                        children: [
+                                          Expanded(
+                                            child: _buildDayTabButton(
+                                              label:
+                                                  'Hôm nay (${partitioned.today.length})',
+                                              icon: Icons.today_outlined,
+                                              selected: _activeTab ==
+                                                  _BarcodeSectionTab.today,
+                                              onTap: () => _switchTab(
+                                                _BarcodeSectionTab.today,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Expanded(
+                                            child: _buildDayTabButton(
+                                              label:
+                                                  'Đã chia sẻ (${partitioned.shared.length})',
+                                              icon: Icons.check_circle_outline,
+                                              selected: _activeTab ==
+                                                  _BarcodeSectionTab.shared,
+                                              onTap: () => _switchTab(
+                                                _BarcodeSectionTab.shared,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Expanded(
+                                            child: _buildDayTabButton(
+                                              label:
+                                                  'Lưu trữ (${partitioned.archive.length})',
+                                              icon: Icons.archive_outlined,
+                                              selected: _activeTab ==
+                                                  _BarcodeSectionTab.archive,
+                                              onTap: () => _switchTab(
+                                                _BarcodeSectionTab.archive,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      16,
+                                      2,
+                                      16,
+                                      6,
+                                    ),
+                                    child: SizedBox(
+                                      height: 44,
+                                      child: Row(
+                                        children: [
+                                          Expanded(
+                                            child: TextField(
+                                              key: const ValueKey(
+                                                'barcode_search_field',
+                                              ),
+                                              controller: _searchController,
+                                              decoration: InputDecoration(
+                                                hintText: switch (_activeTab) {
+                                                  _BarcodeSectionTab.today =>
+                                                    'Tìm mã hôm nay...',
+                                                  _BarcodeSectionTab.shared =>
+                                                    'Tìm mã đã chia sẻ...',
+                                                  _BarcodeSectionTab.archive =>
+                                                    'Tìm mã trong lưu trữ...',
+                                                },
+                                                prefixIcon: const Icon(
+                                                  Icons.search,
+                                                  size: 20,
+                                                ),
+                                                isDense: true,
+                                                contentPadding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 10,
+                                                      vertical: 8,
+                                                    ),
+                                                border: OutlineInputBorder(
+                                                  borderRadius:
+                                                      BorderRadius.circular(10),
+                                                  borderSide: BorderSide(
+                                                    color: Colors.grey.shade300,
+                                                  ),
+                                                ),
+                                                suffixIcon:
+                                                    _searchQuery.isNotEmpty
+                                                    ? IconButton(
+                                                        icon: const Icon(
+                                                          Icons.clear,
+                                                          size: 18,
+                                                        ),
+                                                        onPressed: () {
+                                                          _searchController
+                                                              .clear();
+                                                          setState(
+                                                            () =>
+                                                                _searchQuery =
+                                                                    '',
+                                                          );
+                                                        },
+                                                      )
+                                                    : null,
+                                              ),
+                                              onChanged: (val) => setState(
+                                                () => _searchQuery = val,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          FilterChip(
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            materialTapTargetSize:
+                                                MaterialTapTargetSize
+                                                    .shrinkWrap,
+                                            selected: _isSelectionMode,
+                                            label: Text(
+                                              _isSelectionMode
+                                                  ? 'Đang chọn'
+                                                  : 'Chọn mã',
+                                              style: const TextStyle(
+                                                fontSize: 12,
+                                              ),
+                                            ),
+                                            avatar: Icon(
+                                              _isSelectionMode
+                                                  ? Icons.check_box
+                                                  : Icons
+                                                        .check_box_outline_blank,
+                                              size: 16,
+                                            ),
+                                            onSelected: (_) =>
+                                                _toggleSelectionMode(),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+
+                        // Main List / Empty State
+                        if (filteredVisible.isEmpty)
+                          SliverFillRemaining(
+                            hasScrollBody: false,
+                            child: Center(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 24,
+                                  vertical: 16,
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      switch (_activeTab) {
+                                        _BarcodeSectionTab.today =>
+                                          Icons.qr_code_scanner_rounded,
+                                        _BarcodeSectionTab.shared =>
+                                          Icons.check_circle_outline,
+                                        _BarcodeSectionTab.archive =>
+                                          Icons.inventory_2_outlined,
+                                      },
+                                      size: 56,
+                                      color: Colors.grey.shade400,
+                                    ),
+                                    const SizedBox(height: 10),
+                                    Text(
+                                      switch (_activeTab) {
+                                        _BarcodeSectionTab.today =>
+                                          partitioned.today.isEmpty
+                                              ? 'Hôm nay chưa có mã nào chờ xử lý.'
+                                              : 'Không tìm thấy mã phù hợp hôm nay.',
+                                        _BarcodeSectionTab.shared =>
+                                          partitioned.shared.isEmpty
+                                              ? 'Chưa có mã nào được copy/chia sẻ hôm nay.'
+                                              : 'Không tìm thấy mã phù hợp trong Đã chia sẻ.',
+                                        _BarcodeSectionTab.archive =>
+                                          partitioned.archive.isEmpty
+                                              ? 'Chưa có mã nào trong lưu trữ các ngày trước.'
+                                              : 'Không tìm thấy mã phù hợp trong lưu trữ.',
+                                      },
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        color: Colors.grey.shade600,
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                    if (_activeTab ==
+                                            _BarcodeSectionTab.today &&
+                                        partitioned.shared.isNotEmpty) ...[
+                                      const SizedBox(height: 8),
+                                      TextButton.icon(
+                                        onPressed: () => _switchTab(
+                                          _BarcodeSectionTab.shared,
+                                        ),
+                                        icon: const Icon(
+                                          Icons.check_circle_outline,
+                                        ),
+                                        label: Text(
+                                          'Xem ${partitioned.shared.length} mã trong Đã chia sẻ',
+                                        ),
+                                      ),
+                                    ],
+                                    if (_activeTab ==
+                                            _BarcodeSectionTab.today &&
+                                        partitioned.archive.isNotEmpty) ...[
+                                      const SizedBox(height: 4),
+                                      TextButton.icon(
+                                        onPressed: () => _switchTab(
+                                          _BarcodeSectionTab.archive,
+                                        ),
+                                        icon: const Icon(
+                                          Icons.archive_outlined,
+                                        ),
+                                        label: Text(
+                                          'Xem ${partitioned.archive.length} mã ngày trước trong Lưu trữ',
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                          )
+                        else if (_activeTab == _BarcodeSectionTab.archive)
+                          SliverPadding(
+                            padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
+                            sliver: SliverList(
+                              delegate: SliverChildBuilderDelegate(
+                                (context, index) => _buildArchiveDateSection(
+                                  visibleArchiveGroups[index],
+                                ),
+                                childCount: visibleArchiveGroups.length,
+                              ),
+                            ),
+                          )
+                        else
+                          SliverPadding(
+                            padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
+                            sliver: SliverList(
+                              delegate: SliverChildBuilderDelegate(
+                                (context, index) =>
+                                    _buildBarcodeCard(filteredVisible[index]),
+                                childCount: filteredVisible.length,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
+
+                // Pinned Bottom Contextual Multi-Select Action Bar
+                if (_isSelectionMode)
+                  Material(
+                    elevation: 6,
+                    color: Colors.purple.shade50,
+                    child: SafeArea(
+                      top: false,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          border: Border(
+                            top: BorderSide(color: Colors.purple.shade200),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Flexible(
+                              child: TextButton(
+                                onPressed: filteredVisible.isEmpty
+                                    ? null
+                                    : () =>
+                                          _selectOrClearVisible(filteredVisible),
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                  ),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                child: Text(
+                                  filteredVisible.isNotEmpty &&
+                                          filteredVisible.every(
+                                            (e) => _selectedIds.contains(e.id),
+                                          )
+                                      ? 'Bỏ chọn'
+                                      : 'Chọn tất cả (${filteredVisible.length})',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            ElevatedButton.icon(
+                              onPressed: selectedItems.isEmpty
+                                  ? null
+                                  : () => _copyItems(
+                                        selectedItems,
+                                        customMessage:
+                                            '📋 Đã copy ${selectedItems.length} mã đã chọn!',
+                                        exitSelection: true,
+                                        moveToSharedIfPending: _activeTab !=
+                                            _BarcodeSectionTab.shared,
+                                      ),
+                              icon: const Icon(
+                                Icons.copy_all_rounded,
+                                size: 16,
+                              ),
+                              label: Text(
+                                'Copy (${selectedItems.length})',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.purple.shade700,
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                minimumSize: Size.zero,
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Chia sẻ mã đã chọn',
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 34,
+                                minHeight: 36,
+                              ),
+                              onPressed: selectedItems.isEmpty
+                                  ? null
+                                  : () => _shareItems(
+                                        selectedItems,
+                                        title: 'MÃ ĐÃ CHỌN',
+                                        exitSelection: true,
+                                        moveToSharedIfPending: _activeTab !=
+                                            _BarcodeSectionTab.shared,
+                                      ),
+                              icon: const Icon(Icons.share_rounded, size: 19),
+                            ),
+                            if (_activeTab == _BarcodeSectionTab.shared)
+                              IconButton(
+                                tooltip: 'Đưa lại về Hôm nay',
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 34,
+                                  minHeight: 36,
+                                ),
+                                onPressed: selectedItems.isEmpty
+                                    ? null
+                                    : () => _restoreItemsToToday(
+                                          selectedItems,
+                                          exitSelection: true,
+                                        ),
+                                icon: Icon(
+                                  Icons.undo_rounded,
+                                  size: 19,
+                                  color: Colors.orange.shade700,
+                                ),
+                              ),
+                            IconButton(
+                              tooltip: 'Xóa mã đã chọn',
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 34,
+                                minHeight: 36,
+                              ),
+                              onPressed: selectedItems.isEmpty
+                                  ? null
+                                  : () => _deleteItemsBatch(
+                                        selectedItems,
+                                        dialogTitle:
+                                            'Xóa ${selectedItems.length} mã đã chọn?',
+                                        dialogBody:
+                                            'Các mã đã chọn và ảnh ngoại quan kèm theo sẽ bị xóa vĩnh viễn.',
+                                        snackMessage:
+                                            'Đã xóa ${selectedItems.length} mã đã chọn.',
+                                      ),
+                              icon: Icon(
+                                Icons.delete_outline,
+                                size: 20,
+                                color: Colors.red.shade600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             ),
     );
@@ -1821,7 +1978,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
         borderRadius: BorderRadius.circular(10),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
+          padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 6),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [

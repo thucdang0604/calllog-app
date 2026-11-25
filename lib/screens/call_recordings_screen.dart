@@ -6,6 +6,7 @@ import '../models/app_settings.dart';
 import '../models/call_recording_item.dart';
 import '../services/app_settings_service.dart';
 import '../services/call_recording_service.dart';
+import '../widgets/pinned_sliver_header.dart';
 
 enum _CallFilter { all, incoming, outgoing }
 
@@ -662,31 +663,63 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
       ),
       body: Column(
         children: [
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 280),
-            child: SingleChildScrollView(
-              child: _buildStatusOrSetupCard(),
-            ),
-          ),
-          _buildStorageAndFilterSection(
-            totalCount: _recordings.length,
-            totalBytes: totalBytes,
-            incomingCount: incomingCount,
-            outgoingCount: outgoingCount,
-          ),
           Expanded(
             child: _isLoading
                 ? const Center(child: CircularProgressIndicator())
                 : RefreshIndicator(
                     onRefresh: _handlePullToRefresh,
-                    child: filtered.isEmpty
-                        ? _buildEmptyState()
-                        : ListView.builder(
-                            padding: const EdgeInsets.fromLTRB(12, 4, 12, 20),
-                            itemCount: filtered.length,
-                            itemBuilder: (context, index) =>
-                                _buildRecordingCard(filtered[index]),
+                    child: CustomScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      slivers: [
+                        SliverToBoxAdapter(child: _buildStatusOrSetupCard()),
+                        SliverToBoxAdapter(
+                          child: _buildStorageAndFilterSection(
+                            totalCount: _recordings.length,
+                            totalBytes: totalBytes,
+                            incomingCount: incomingCount,
+                            outgoingCount: outgoingCount,
                           ),
+                        ),
+                        SliverPersistentHeader(
+                          pinned: true,
+                          delegate: PinnedSliverHeaderDelegate(
+                            height: 48,
+                            child: Material(
+                              color: Theme.of(context).scaffoldBackgroundColor,
+                              elevation: 0.5,
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  12,
+                                  2,
+                                  12,
+                                  4,
+                                ),
+                                child: SizedBox(
+                                  height: 42,
+                                  child: _buildPinnedSearchField(),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (filtered.isEmpty)
+                          SliverFillRemaining(
+                            hasScrollBody: false,
+                            child: _buildEmptyState(),
+                          )
+                        else
+                          SliverPadding(
+                            padding: const EdgeInsets.fromLTRB(12, 4, 12, 20),
+                            sliver: SliverList(
+                              delegate: SliverChildBuilderDelegate(
+                                (context, index) =>
+                                    _buildRecordingCard(filtered[index]),
+                                childCount: filtered.length,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
           ),
           ValueListenableBuilder<CallPlaybackState>(
@@ -717,8 +750,8 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
 
   Widget _buildMissingPermissionsCard() {
     return Container(
-      margin: const EdgeInsets.fromLTRB(12, 10, 12, 4),
-      padding: const EdgeInsets.all(12),
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+      padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: Colors.amber[50],
         borderRadius: BorderRadius.circular(12),
@@ -729,13 +762,13 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
         children: [
           Row(
             children: [
-              Icon(Icons.mic_external_on, color: Colors.amber[900], size: 20),
+              Icon(Icons.mic_external_on, color: Colors.amber[900], size: 19),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   'Kích hoạt nút Ghi âm chủ động trong cuộc gọi',
                   style: TextStyle(
-                    fontSize: 13.5,
+                    fontSize: 13,
                     fontWeight: FontWeight.w700,
                     color: Colors.amber[900],
                   ),
@@ -743,45 +776,49 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
               ),
             ],
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 4),
           Text(
             '1) Cấp quyền Micro, Điện thoại & Nhật ký cuộc gọi.\n'
             '2) Cấp quyền "Hiển thị trên ứng dụng khác" để hiện nút "Ghi âm" khi đang gọi (không cần bật Trợ năng nên không ảnh hưởng app ngân hàng).',
-            style: TextStyle(fontSize: 12, color: Colors.grey[800], height: 1.35),
+            style: TextStyle(fontSize: 11.5, color: Colors.grey[800], height: 1.3),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 6),
           Wrap(
             spacing: 8,
-            runSpacing: 8,
+            runSpacing: 6,
             children: [
               if (!_hasPermissions)
                 ElevatedButton.icon(
                   onPressed: _requestPermissions,
-                  icon: const Icon(Icons.mic, size: 16),
+                  icon: const Icon(Icons.mic, size: 15),
                   label: const Text('Cấp Micro, ĐT & Nhật ký'),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.blue[700],
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
+                      horizontal: 10,
+                      vertical: 6,
                     ),
-                    textStyle: const TextStyle(fontSize: 12.5),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    textStyle: const TextStyle(fontSize: 12),
                   ),
                 ),
               if (!_hasOverlayPermission)
                 ElevatedButton.icon(
                   onPressed: CallRecordingService.openOverlaySettings,
-                  icon: const Icon(Icons.layers_outlined, size: 16),
+                  icon: const Icon(Icons.layers_outlined, size: 15),
                   label: const Text('Cấp Hiển thị trên ứng dụng khác'),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.orange[800],
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
+                      horizontal: 10,
+                      vertical: 6,
                     ),
-                    textStyle: const TextStyle(fontSize: 12.5),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    textStyle: const TextStyle(fontSize: 12),
                   ),
                 ),
             ],
@@ -812,8 +849,8 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
             : 'Chưa kết nối thư mục ghi âm máy');
 
     return Container(
-      margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-      padding: const EdgeInsets.fromLTRB(12, 9, 10, 9),
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+      padding: const EdgeInsets.fromLTRB(12, 7, 10, 7),
       decoration: BoxDecoration(
         color: bgColor,
         borderRadius: BorderRadius.circular(11),
@@ -900,7 +937,8 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
               ],
             ),
           ),
-          if (_showXiaomiGuide || !isReady) ...[
+          if (_showXiaomiGuide ||
+              (!isReady && _hasPermissions && _hasOverlayPermission)) ...[
             const SizedBox(height: 8),
             if (hasSilenceDiag)
               Container(
@@ -983,6 +1021,33 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
     );
   }
 
+  Widget _buildPinnedSearchField() {
+    return TextField(
+      key: const ValueKey('call_recordings_search_field'),
+      controller: _searchController,
+      onChanged: (value) => setState(() => _searchQuery = value),
+      decoration: InputDecoration(
+        hintText: 'Tìm theo tên danh bạ, số điện thoại, ngày...',
+        prefixIcon: const Icon(Icons.search, size: 20),
+        suffixIcon: _searchQuery.isEmpty
+            ? null
+            : IconButton(
+                icon: const Icon(Icons.clear, size: 18),
+                onPressed: () {
+                  _searchController.clear();
+                  setState(() => _searchQuery = '');
+                },
+              ),
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: 9,
+        ),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+    );
+  }
+
   Widget _buildStorageAndFilterSection({
     required int totalCount,
     required int totalBytes,
@@ -990,20 +1055,21 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
     required int outgoingCount,
   }) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Expanded(
-                child: Text(
-                  '$totalCount file • ${CallRecordingItem.formatFileSizeBytes(totalBytes)}',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.grey[700],
-                  ),
+              Text(
+                '$totalCount file • ${CallRecordingItem.formatFileSizeBytes(totalBytes)}',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.grey[700],
                 ),
               ),
               InkWell(
@@ -1036,10 +1102,13 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                   ),
                 ),
               ),
-              const SizedBox(width: 6),
               TextButton.icon(
                 onPressed: _showDeleteByDateSheet,
-                icon: Icon(Icons.calendar_month, size: 16, color: Colors.red[700]),
+                icon: Icon(
+                  Icons.calendar_month,
+                  size: 16,
+                  color: Colors.red[700],
+                ),
                 label: Text(
                   'Xóa theo ngày',
                   style: TextStyle(
@@ -1049,51 +1118,32 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                   ),
                 ),
                 style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 4,
+                  ),
                   minimumSize: Size.zero,
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 6),
-          TextField(
-            controller: _searchController,
-            onChanged: (value) => setState(() => _searchQuery = value),
-            decoration: InputDecoration(
-              hintText: 'Tìm theo tên danh bạ, số điện thoại, ngày...',
-              prefixIcon: const Icon(Icons.search, size: 20),
-              suffixIcon: _searchQuery.isEmpty
-                  ? null
-                  : IconButton(
-                      icon: const Icon(Icons.clear, size: 18),
-                      onPressed: () {
-                        _searchController.clear();
-                        setState(() => _searchQuery = '');
-                      },
-                    ),
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 9,
-              ),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
-            ),
-          ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 4),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
                 ChoiceChip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   label: Text('Tất cả ($totalCount)'),
                   selected: _filter == _CallFilter.all,
                   onSelected: (_) => setState(() => _filter = _CallFilter.all),
                 ),
                 const SizedBox(width: 8),
                 ChoiceChip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   label: Text('Cuộc gọi đến ($incomingCount)'),
                   selected: _filter == _CallFilter.incoming,
                   onSelected: (_) =>
@@ -1101,6 +1151,8 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                 ),
                 const SizedBox(width: 8),
                 ChoiceChip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   label: Text('Cuộc gọi đi ($outgoingCount)'),
                   selected: _filter == _CallFilter.outgoing,
                   onSelected: (_) =>
@@ -1115,37 +1167,35 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
   }
 
   Widget _buildEmptyState() {
-    return ListView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 60),
-          child: Column(
-            children: [
-              Icon(Icons.spatial_audio_off, size: 52, color: Colors.grey[400]),
-              const SizedBox(height: 12),
-              Text(
-                _recordings.isEmpty
-                    ? 'Chưa có file ghi âm nào'
-                    : 'Không tìm thấy ghi âm phù hợp',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.grey[700],
-                ),
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.spatial_audio_off, size: 52, color: Colors.grey[400]),
+            const SizedBox(height: 12),
+            Text(
+              _recordings.isEmpty
+                  ? 'Chưa có file ghi âm nào'
+                  : 'Không tìm thấy ghi âm phù hợp',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                color: Colors.grey[700],
               ),
-              const SizedBox(height: 6),
-              Text(
-                _recordings.isEmpty
-                    ? 'Khi có cuộc gọi đến hoặc đi phát sinh thời gian thoại, hệ thống sẽ tự động cắt đoạn chờ chuông và lưu phần thoại tối đa 30 ngày tại đây.'
-                    : 'Thử đổi bộ lọc hoặc từ khóa tìm kiếm khác.',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 13, color: Colors.grey[600]),
-              ),
-            ],
-          ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              _recordings.isEmpty
+                  ? 'Khi có cuộc gọi đến hoặc đi phát sinh thời gian thoại, hệ thống sẽ tự động cắt đoạn chờ chuông và lưu phần thoại tối đa 30 ngày tại đây.'
+                  : 'Thử đổi bộ lọc hoặc từ khóa tìm kiếm khác.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, color: Colors.grey[600]),
+            ),
+          ],
         ),
-      ],
+      ),
     );
   }
 

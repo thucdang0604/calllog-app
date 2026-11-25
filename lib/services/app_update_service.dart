@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -45,11 +46,75 @@ class AppUpdateService {
     return hex;
   }
 
+  static final RegExp _x86TokenRegExp = RegExp(r'(?<![a-z0-9])x86(?![a-z0-9_])');
+
+  static String? detectCurrentAndroidAbi() {
+    if (!Platform.isAndroid) return null;
+    return androidAbiNameFor(Abi.current());
+  }
+
+  static String? androidAbiNameFor(Abi abi) {
+    if (abi == Abi.androidArm64) return 'arm64-v8a';
+    if (abi == Abi.androidArm) return 'armeabi-v7a';
+    if (abi == Abi.androidX64) return 'x86_64';
+    if (abi == Abi.androidIA32) return 'x86';
+    return null;
+  }
+
+  static String? normalizeAbiName(String? rawAbi) {
+    if (rawAbi == null) return null;
+    final clean = rawAbi.trim().toLowerCase();
+    if (clean.isEmpty) return null;
+    switch (clean) {
+      case 'arm64-v8a':
+      case 'arm64_v8a':
+      case 'aarch64':
+      case 'arm64':
+        return 'arm64-v8a';
+      case 'armeabi-v7a':
+      case 'armeabi_v7a':
+      case 'armv7':
+      case 'arm':
+        return 'armeabi-v7a';
+      case 'x86_64':
+      case 'x86-64':
+      case 'amd64':
+        return 'x86_64';
+      case 'x86':
+      case 'i386':
+      case 'ia32':
+        return 'x86';
+      default:
+        return clean;
+    }
+  }
+
+  static String? extractAssetAbi(String assetName) {
+    final normalized = assetName.trim().toLowerCase();
+    if (normalized.contains('arm64-v8a') || normalized.contains('arm64_v8a')) {
+      return 'arm64-v8a';
+    }
+    if (normalized.contains('armeabi-v7a') ||
+        normalized.contains('armeabi_v7a')) {
+      return 'armeabi-v7a';
+    }
+    if (normalized.contains('x86_64') || normalized.contains('x86-64')) {
+      return 'x86_64';
+    }
+    if (_x86TokenRegExp.hasMatch(normalized)) {
+      return 'x86';
+    }
+    return null;
+  }
+
   static ({String downloadUrl, String? sha256})? selectReleaseApkAsset(
-    List<dynamic> assets,
-  ) {
-    final apkAssets = <Map<dynamic, dynamic>>[];
-    Map<dynamic, dynamic>? exactMatch;
+    List<dynamic> assets, {
+    String? preferredAbi,
+    List<String>? supportedAbis,
+  }) {
+    final apkAssets = <({Map<dynamic, dynamic> asset, String name, String? abi})>[];
+    Map<dynamic, dynamic>? exactUniversal;
+    Map<dynamic, dynamic>? explicitUniversal;
 
     for (final asset in assets) {
       if (asset is! Map) continue;
@@ -58,14 +123,64 @@ class AppUpdateService {
       if (name is! String || url is! String || url.trim().isEmpty) continue;
       final normalizedName = name.trim().toLowerCase();
       if (!normalizedName.endsWith('.apk')) continue;
-      apkAssets.add(asset);
+      apkAssets.add((
+        asset: asset,
+        name: normalizedName,
+        abi: extractAssetAbi(normalizedName),
+      ));
       if (normalizedName == 'calllog.apk') {
-        exactMatch ??= asset;
+        exactUniversal ??= asset;
+      } else if (normalizedName == 'calllog-universal.apk') {
+        explicitUniversal ??= asset;
+      }
+    }
+
+    final requestedAbis = <String>[];
+    void addCandidateAbi(String? raw) {
+      final normalized = normalizeAbiName(raw);
+      if (normalized != null && !requestedAbis.contains(normalized)) {
+        requestedAbis.add(normalized);
+      }
+    }
+
+    addCandidateAbi(preferredAbi);
+    if (supportedAbis != null) {
+      for (final abi in supportedAbis) {
+        addCandidateAbi(abi);
+      }
+    }
+
+    Map<dynamic, dynamic>? abiMatch;
+    for (final abi in requestedAbis) {
+      final exactName = 'calllog-$abi.apk';
+      for (final candidate in apkAssets) {
+        if (candidate.name == exactName) {
+          abiMatch = candidate.asset;
+          break;
+        }
+      }
+      if (abiMatch != null) break;
+
+      final matchingCalllog = apkAssets
+          .where((c) => c.abi == abi && c.name.startsWith('calllog'))
+          .toList();
+      if (matchingCalllog.length == 1) {
+        abiMatch = matchingCalllog.first.asset;
+        break;
+      }
+
+      final matchingAny = apkAssets.where((c) => c.abi == abi).toList();
+      if (matchingAny.length == 1) {
+        abiMatch = matchingAny.first.asset;
+        break;
       }
     }
 
     final chosen =
-        exactMatch ?? (apkAssets.length == 1 ? apkAssets.first : null);
+        abiMatch ??
+        exactUniversal ??
+        explicitUniversal ??
+        (apkAssets.length == 1 ? apkAssets.first.asset : null);
     if (chosen == null) return null;
 
     final downloadUrl = (chosen['browser_download_url'] as String).trim();
@@ -190,7 +305,10 @@ class AppUpdateService {
         throw const FormatException('Thiếu thông tin phiên bản hoặc APK.');
       }
 
-      final selectedAsset = selectReleaseApkAsset(assets);
+      final selectedAsset = selectReleaseApkAsset(
+        assets,
+        preferredAbi: detectCurrentAndroidAbi(),
+      );
       final downloadUri = selectedAsset == null
           ? null
           : Uri.tryParse(selectedAsset.downloadUrl);
