@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../widgets/pinned_sliver_header.dart';
 import '../widgets/tab_guide_banner.dart';
 import 'payment_account_settings_screen.dart';
 
@@ -590,6 +591,63 @@ class _PaymentReconciliationScreenState
     );
   }
 
+  Widget _buildChannelFilterRow() {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          ChoiceChip(
+            visualDensity: VisualDensity.compact,
+            label: const Text('Tất cả kênh', style: TextStyle(fontSize: 12)),
+            selected: _channelFilter == 'all',
+            onSelected: (_) => setState(() => _channelFilter = 'all'),
+          ),
+          const SizedBox(width: 6),
+          ChoiceChip(
+            visualDensity: VisualDensity.compact,
+            avatar: const Icon(Icons.sms_outlined, size: 14),
+            label: const Text('SMS', style: TextStyle(fontSize: 12)),
+            selected: _channelFilter == 'sms',
+            onSelected: (_) => setState(() => _channelFilter = 'sms'),
+          ),
+          const SizedBox(width: 6),
+          ChoiceChip(
+            visualDensity: VisualDensity.compact,
+            avatar: const Icon(Icons.chat_bubble_outline, size: 14),
+            label: const Text('Zalo', style: TextStyle(fontSize: 12)),
+            selected: _channelFilter == 'zalo',
+            onSelected: (_) => setState(() => _channelFilter = 'zalo'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSearchField() {
+    return TextField(
+      key: const ValueKey('payment_search_field'),
+      controller: _searchController,
+      decoration: InputDecoration(
+        prefixIcon: const Icon(Icons.search, size: 20),
+        hintText: 'Tìm SĐT, mã đơn, số tiền, nội dung',
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 10,
+          vertical: 8,
+        ),
+        suffixIcon: _searchController.text.isEmpty
+            ? null
+            : IconButton(
+                iconSize: 18,
+                onPressed: () => setState(_searchController.clear),
+                icon: const Icon(Icons.clear),
+              ),
+        border: const OutlineInputBorder(),
+      ),
+      onChanged: (_) => setState(() {}),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final partitioned = _partitionFilteredRecords();
@@ -597,105 +655,114 @@ class _PaymentReconciliationScreenState
     final receivedRecords = partitioned.received;
     final doneRecords = partitioned.done;
 
-    final mainBody = _isLoading
-        ? const Center(child: CircularProgressIndicator())
-        : _error != null
-        ? Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(_error!, textAlign: TextAlign.center),
-                  const SizedBox(height: 12),
-                  ElevatedButton(
-                    onPressed: _loadRecords,
-                    child: const Text('Thử lại'),
-                  ),
-                ],
-              ),
-            ),
-          )
-        : Column(
-            children: [
-              _buildGuideBanner(),
-              // Top control bar: Summary + Search + Filters
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+    if (_isLoading || _error != null) {
+      final statusBody = _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    _buildSummaryCard(
-                      pendingCount: pendingRecords.length,
-                      receivedCount: receivedRecords.length,
-                      doneCount: doneRecords.length,
-                      pendingTotal: partitioned.pendingTotal,
-                      receivedTotal: partitioned.receivedTotal,
-                      doneTotal: partitioned.doneTotal,
-                      repliedPendingCount: partitioned.repliedPendingCount,
+                    Text(_error!, textAlign: TextAlign.center),
+                    const SizedBox(height: 12),
+                    ElevatedButton(
+                      onPressed: _loadRecords,
+                      child: const Text('Thử lại'),
                     ),
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: _searchController,
-                        decoration: InputDecoration(
-                          prefixIcon: const Icon(Icons.search, size: 20),
-                          hintText: 'Tìm SĐT, mã đơn, số tiền, nội dung',
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 8,
-                          ),
-                          suffixIcon: _searchController.text.isEmpty
-                              ? null
-                              : IconButton(
-                                  iconSize: 18,
-                                  onPressed: () => setState(
-                                    _searchController.clear,
-                                  ),
-                                  icon: const Icon(Icons.clear),
-                                ),
-                          border: const OutlineInputBorder(),
-                        ),
-                        onChanged: (_) => setState(() {}),
+                  ],
+                ),
+              ),
+            );
+      if (widget.embedded) {
+        return Column(
+          children: [
+            _buildEmbeddedToolbar(context),
+            Expanded(child: statusBody),
+          ],
+        );
+      }
+      return Scaffold(
+        appBar: AppBar(
+          title: const Text('Đối soát chuyển khoản'),
+          actions: _buildActionControls(context),
+        ),
+        body: statusBody,
+      );
+    }
+
+    final mainBody = RefreshIndicator(
+      onRefresh: _loadRecords,
+      notificationPredicate: (notification) =>
+          notification.metrics.axis == Axis.vertical &&
+          (notification.depth == 0 || notification.depth == 2),
+      child: NestedScrollView(
+        headerSliverBuilder: (context, innerBoxIsScrolled) => [
+          if (widget.embedded)
+            SliverToBoxAdapter(child: _buildEmbeddedToolbar(context)),
+          SliverToBoxAdapter(child: _buildGuideBanner()),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+              child: _buildSummaryCard(
+                pendingCount: pendingRecords.length,
+                receivedCount: receivedRecords.length,
+                doneCount: doneRecords.length,
+                pendingTotal: partitioned.pendingTotal,
+                receivedTotal: partitioned.receivedTotal,
+                doneTotal: partitioned.doneTotal,
+                repliedPendingCount: partitioned.repliedPendingCount,
+              ),
+            ),
+          ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 2, 16, 4),
+              child: _buildChannelFilterRow(),
+            ),
+          ),
+          SliverOverlapAbsorber(
+            handle: NestedScrollView.sliverOverlapAbsorberHandleFor(context),
+            sliver: SliverPersistentHeader(
+              pinned: true,
+              delegate: PinnedSliverHeaderDelegate(
+                height: 100,
+                child: Material(
+                  color: Theme.of(context).colorScheme.surface,
+                  elevation: innerBoxIsScrolled ? 2 : 1,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                        child: SizedBox(height: 44, child: _buildSearchField()),
                       ),
-                      const SizedBox(height: 6),
-                      SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
-                            ChoiceChip(
-                              visualDensity: VisualDensity.compact,
-                              label: const Text(
-                                'Tất cả kênh',
-                                style: TextStyle(fontSize: 12),
-                              ),
-                              selected: _channelFilter == 'all',
-                              onSelected: (_) =>
-                                  setState(() => _channelFilter = 'all'),
+                      SizedBox(
+                        height: 48,
+                        child: TabBar(
+                          controller: _tabController,
+                          labelColor: Theme.of(context).colorScheme.primary,
+                          unselectedLabelColor: Colors.grey.shade600,
+                          indicatorColor: Theme.of(context).colorScheme.primary,
+                          indicatorWeight: 3,
+                          labelPadding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                          ),
+                          tabs: [
+                            _buildStatusTab(
+                              'Chờ chuyển',
+                              pendingRecords.length,
+                              Colors.orange.shade800,
                             ),
-                            const SizedBox(width: 6),
-                            ChoiceChip(
-                              visualDensity: VisualDensity.compact,
-                              avatar: const Icon(Icons.sms_outlined, size: 14),
-                              label: const Text(
-                                'SMS',
-                                style: TextStyle(fontSize: 12),
-                              ),
-                              selected: _channelFilter == 'sms',
-                              onSelected: (_) =>
-                                  setState(() => _channelFilter = 'sms'),
+                            _buildStatusTab(
+                              'Đã nhận',
+                              receivedRecords.length,
+                              Colors.blue.shade700,
                             ),
-                            const SizedBox(width: 6),
-                            ChoiceChip(
-                              visualDensity: VisualDensity.compact,
-                              avatar: const Icon(Icons.chat_bubble_outline, size: 14),
-                              label: const Text(
-                                'Zalo',
-                                style: TextStyle(fontSize: 12),
-                              ),
-                              selected: _channelFilter == 'zalo',
-                              onSelected: (_) =>
-                                  setState(() => _channelFilter = 'zalo'),
+                            _buildStatusTab(
+                              'Đã xong',
+                              doneRecords.length,
+                              Colors.green.shade700,
                             ),
                           ],
                         ),
@@ -703,45 +770,23 @@ class _PaymentReconciliationScreenState
                     ],
                   ),
                 ),
-                // TabBar
-                Material(
-                  color: Theme.of(context).colorScheme.surface,
-                  elevation: 1,
-                  child: TabBar(
-                    controller: _tabController,
-                    labelColor: Theme.of(context).colorScheme.primary,
-                    unselectedLabelColor: Colors.grey.shade600,
-                    indicatorColor: Theme.of(context).colorScheme.primary,
-                    indicatorWeight: 3,
-                    labelPadding: const EdgeInsets.symmetric(horizontal: 4),
-                    tabs: [
-                      _buildStatusTab('Chờ chuyển', pendingRecords.length, Colors.orange.shade800),
-                      _buildStatusTab('Đã nhận', receivedRecords.length, Colors.blue.shade700),
-                      _buildStatusTab('Đã xong', doneRecords.length, Colors.green.shade700),
-                    ],
-                  ),
-                ),
-                // TabBarView
-                Expanded(
-                  child: TabBarView(
-                    controller: _tabController,
-                    children: [
-                      _buildPendingTab(pendingRecords),
-                      _buildReceivedTab(receivedRecords),
-                      _buildDoneTab(doneRecords),
-                    ],
-                  ),
-                ),
-              ],
-            );
+              ),
+            ),
+          ),
+        ],
+        body: TabBarView(
+          controller: _tabController,
+          children: [
+            _buildPendingTab(pendingRecords),
+            _buildReceivedTab(receivedRecords),
+            _buildDoneTab(doneRecords),
+          ],
+        ),
+      ),
+    );
 
     if (widget.embedded) {
-      return Column(
-        children: [
-          _buildEmbeddedToolbar(context),
-          Expanded(child: mainBody),
-        ],
-      );
+      return mainBody;
     }
 
     return Scaffold(
@@ -755,6 +800,7 @@ class _PaymentReconciliationScreenState
 
   Widget _buildStatusTab(String label, int count, Color badgeColor) {
     return Tab(
+      height: 42,
       child: FittedBox(
         fit: BoxFit.scaleDown,
         child: Row(
@@ -942,155 +988,215 @@ class _PaymentReconciliationScreenState
   }
 
   Widget _buildPendingTab(List<_PaymentRecord> records) {
-    if (records.isEmpty) {
-      return RefreshIndicator(
-        onRefresh: _loadRecords,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.all(24),
-          children: [
-            _buildEmptyState('Không có khoản nào đang chờ chuyển.'),
-          ],
-        ),
-      );
-    }
-    return RefreshIndicator(
-      onRefresh: _loadRecords,
-      child: ListView.builder(
-        padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
-        itemCount: records.length,
-        itemBuilder: (context, index) =>
-            _buildRecordCard(records[index], status: 'pending'),
+    return Builder(
+      builder: (context) => CustomScrollView(
+        key: const PageStorageKey<String>('payment_tab_pending'),
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverOverlapInjector(
+            handle: NestedScrollView.sliverOverlapAbsorberHandleFor(context),
+          ),
+          if (records.isEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.all(24),
+              sliver: SliverToBoxAdapter(
+                child: _buildEmptyState('Không có khoản nào đang chờ chuyển.'),
+              ),
+            )
+          else
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
+              sliver: SliverList(
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) =>
+                      _buildRecordCard(records[index], status: 'pending'),
+                  childCount: records.length,
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
 
   Widget _buildReceivedTab(List<_PaymentRecord> records) {
-    if (records.isEmpty) {
-      return RefreshIndicator(
-        onRefresh: _loadRecords,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.all(24),
-          children: [
-            _buildEmptyState('Chưa có khoản đã nhận nào cần xử lý POD.'),
-          ],
-        ),
-      );
-    }
-    return RefreshIndicator(
-      onRefresh: _loadRecords,
-      child: ListView.builder(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-        itemCount: records.length + 1,
-        itemBuilder: (context, index) {
-          if (index == 0) {
-            return Container(
-              margin: const EdgeInsets.only(bottom: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: Colors.blue.shade50,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.blue.shade100),
+    return Builder(
+      builder: (context) => CustomScrollView(
+        key: const PageStorageKey<String>('payment_tab_received'),
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverOverlapInjector(
+            handle: NestedScrollView.sliverOverlapAbsorberHandleFor(context),
+          ),
+          if (records.isEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.all(24),
+              sliver: SliverToBoxAdapter(
+                child: _buildEmptyState(
+                  'Chưa có khoản đã nhận nào cần xử lý POD.',
+                ),
               ),
-              child: Row(
-                children: [
-                  Icon(Icons.info_outline, size: 16, color: Colors.blue.shade800),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Bấm biểu tượng tải xuống để lưu POD và chuyển đơn sang "Đã xong".',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Colors.blue.shade900,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
+            )
+          else ...[
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              sliver: SliverToBoxAdapter(
+                child: Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
                   ),
-                  if (records.isNotEmpty) ...[
-                    const SizedBox(width: 6),
-                    TextButton.icon(
-                      style: TextButton.styleFrom(
-                        foregroundColor: Colors.red.shade700,
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        visualDensity: VisualDensity.compact,
+                  decoration: BoxDecoration(
+                    color: Colors.blue.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.blue.shade100),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.info_outline,
+                        size: 16,
+                        color: Colors.blue.shade800,
                       ),
-                      onPressed: () => _clearReceivedRecords(records.length),
-                      icon: const Icon(Icons.delete_sweep, size: 16),
-                      label: const Text('Xóa sạch', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                    ),
-                  ],
-                ],
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Bấm biểu tượng tải xuống để lưu POD và chuyển đơn sang "Đã xong".',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.blue.shade900,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: Colors.red.shade700,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: () => _clearReceivedRecords(records.length),
+                        icon: const Icon(Icons.delete_sweep, size: 16),
+                        label: const Text(
+                          'Xóa sạch',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
-            );
-          }
-          return _buildRecordCard(records[index - 1], status: 'received');
-        },
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+              sliver: SliverList(
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) =>
+                      _buildRecordCard(records[index], status: 'received'),
+                  childCount: records.length,
+                ),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
 
   Widget _buildDoneTab(List<_PaymentRecord> records) {
-    if (records.isEmpty) {
-      return RefreshIndicator(
-        onRefresh: _loadRecords,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.all(24),
-          children: [
-            _buildEmptyState('Chưa có đơn hàng nào hoàn tất.'),
-          ],
-        ),
-      );
-    }
-    return RefreshIndicator(
-      onRefresh: _loadRecords,
-      child: ListView.builder(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-        itemCount: records.length + 1,
-        itemBuilder: (context, index) {
-          if (index == 0) {
-            return Container(
-              margin: const EdgeInsets.only(bottom: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: Colors.green.shade50,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.green.shade200),
+    return Builder(
+      builder: (context) => CustomScrollView(
+        key: const PageStorageKey<String>('payment_tab_done'),
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverOverlapInjector(
+            handle: NestedScrollView.sliverOverlapAbsorberHandleFor(context),
+          ),
+          if (records.isEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.all(24),
+              sliver: SliverToBoxAdapter(
+                child: _buildEmptyState('Chưa có đơn hàng nào hoàn tất.'),
               ),
-              child: Row(
-                children: [
-                  Icon(Icons.check_circle_outline, size: 16, color: Colors.green.shade800),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Đã hoàn tất & tải POD. Các đơn này chỉ lưu trong app để đối soát, không hiện trên popup nổi.',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Colors.green.shade900,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
+            )
+          else ...[
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              sliver: SliverToBoxAdapter(
+                child: Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
                   ),
-                  if (records.isNotEmpty) ...[
-                    const SizedBox(width: 6),
-                    TextButton.icon(
-                      style: TextButton.styleFrom(
-                        foregroundColor: Colors.red.shade700,
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        visualDensity: VisualDensity.compact,
+                  decoration: BoxDecoration(
+                    color: Colors.green.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.green.shade200),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.check_circle_outline,
+                        size: 16,
+                        color: Colors.green.shade800,
                       ),
-                      onPressed: () => _clearDoneRecords(records.length),
-                      icon: const Icon(Icons.delete_sweep, size: 16),
-                      label: const Text('Xóa sạch', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                    ),
-                  ],
-                ],
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Đã hoàn tất & tải POD. Các đơn này chỉ lưu trong app để đối soát, không hiện trên popup nổi.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.green.shade900,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: Colors.red.shade700,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: () => _clearDoneRecords(records.length),
+                        icon: const Icon(Icons.delete_sweep, size: 16),
+                        label: const Text(
+                          'Xóa sạch',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
-            );
-          }
-          return _buildRecordCard(records[index - 1], status: 'done');
-        },
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+              sliver: SliverList(
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) =>
+                      _buildRecordCard(records[index], status: 'done'),
+                  childCount: records.length,
+                ),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
