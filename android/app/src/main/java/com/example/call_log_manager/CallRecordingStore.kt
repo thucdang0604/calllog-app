@@ -22,6 +22,7 @@ internal object CallRecordingStore {
     private const val KEY_IGNORED_SYS_SIGS = "system_call_rec_ignored_sigs"
     private const val MAX_IGNORED_SIGNATURES = 400
     const val RETENTION_DAYS = 30L
+    const val MAX_NOTE_LENGTH = 200
     private const val RETENTION_MS = RETENTION_DAYS * 24L * 60L * 60L * 1000L
     private const val ORPHAN_SWEEP_INTERVAL_MS = 10L * 60L * 1000L
     private val SUPPORTED_AUDIO_EXTS = setOf("m4a", "mp3", "aac", "amr", "3gp", "wav", "ogg", "opus", "flac")
@@ -94,6 +95,17 @@ internal object CallRecordingStore {
         prefs.edit().putString(KEY_AUDIO_SOURCE, source).apply()
     }
 
+    fun sanitizeNote(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        val trimmed = raw.trim()
+        if (trimmed.length <= MAX_NOTE_LENGTH) return trimmed
+        var end = MAX_NOTE_LENGTH
+        if (end > 0 && Character.isHighSurrogate(trimmed[end - 1])) {
+            end -= 1
+        }
+        return trimmed.substring(0, end)
+    }
+
     fun normalizePhone(raw: String?): String {
         if (raw.isNullOrBlank()) return ""
         val digits = raw.filter { it.isDigit() }
@@ -143,8 +155,9 @@ internal object CallRecordingStore {
             val obj = array.optJSONObject(i) ?: continue
             val path = obj.optString("filePath")
             val startedAt = obj.optLong("startedAt", 0L)
+            val isPinned = obj.optBoolean("isPinned", false)
             val file = if (path.isNotEmpty()) File(path) else null
-            val expired = startedAt > 0L && (now - startedAt) > RETENTION_MS
+            val expired = !isPinned && startedAt > 0L && (now - startedAt) > RETENTION_MS
             val missing = file == null || !file.exists() || file.length() <= 0L
 
             if (expired || missing) {
@@ -269,7 +282,9 @@ internal object CallRecordingStore {
         peakAmplitude: Int = -1,
         origin: String = "in_app",
         sourceSignature: String = "",
-        notify: Boolean = true
+        notify: Boolean = true,
+        isPinned: Boolean = false,
+        note: String = ""
     ) {
         val resolvedName = resolveContactNameIfBlank(context, phoneNumber, contactName)
         synchronized(lock) {
@@ -299,6 +314,8 @@ internal object CallRecordingStore {
                 put("audioSource", audioSource)
                 put("peakAmplitude", peakAmplitude)
                 put("origin", origin)
+                put("isPinned", isPinned)
+                put("note", sanitizeNote(note))
                 if (sourceSignature.isNotBlank()) {
                     put("sourceSignature", sourceSignature)
                 }
@@ -345,12 +362,59 @@ internal object CallRecordingStore {
                         "fileSizeBytes" to obj.optLong("fileSizeBytes", 0L),
                         "audioSource" to obj.optString("audioSource", "VOICE_RECOGNITION"),
                         "peakAmplitude" to obj.optInt("peakAmplitude", -1),
-                        "origin" to obj.optString("origin", "in_app")
+                        "origin" to obj.optString("origin", "in_app"),
+                        "isPinned" to obj.optBoolean("isPinned", false),
+                        "note" to sanitizeNote(obj.optString("note", ""))
                     )
                 )
             }
         }
         return result
+    }
+
+    fun setRecordingPinned(context: Context, id: String, isPinned: Boolean): Boolean {
+        val cleanId = id.trim()
+        if (cleanId.isEmpty()) return false
+        var updated = false
+        synchronized(lock) {
+            val array = readIndexLocked(context)
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                if (obj.optString("id") == cleanId) {
+                    obj.put("isPinned", isPinned)
+                    writeIndexLocked(context, array)
+                    updated = true
+                    break
+                }
+            }
+        }
+        if (updated) {
+            CallRecordingEventBus.notifyRecordingsUpdated()
+        }
+        return updated
+    }
+
+    fun setRecordingNote(context: Context, id: String, note: String): Boolean {
+        val cleanId = id.trim()
+        if (cleanId.isEmpty()) return false
+        val sanitized = sanitizeNote(note)
+        var updated = false
+        synchronized(lock) {
+            val array = readIndexLocked(context)
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                if (obj.optString("id") == cleanId) {
+                    obj.put("note", sanitized)
+                    writeIndexLocked(context, array)
+                    updated = true
+                    break
+                }
+            }
+        }
+        if (updated) {
+            CallRecordingEventBus.notifyRecordingsUpdated()
+        }
+        return updated
     }
 
     fun deleteByIds(context: Context, ids: List<String>): Int {
@@ -401,7 +465,8 @@ internal object CallRecordingStore {
             for (i in 0 until array.length()) {
                 val obj = array.optJSONObject(i) ?: continue
                 val startedAt = obj.optLong("startedAt", 0L)
-                val shouldDelete = when (mode) {
+                val isPinned = obj.optBoolean("isPinned", false)
+                val shouldDelete = !isPinned && when (mode) {
                     "on_date" -> startedAt in startMs..endMs
                     "before_date" -> startedAt <= endMs
                     else -> false

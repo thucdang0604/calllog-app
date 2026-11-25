@@ -29,6 +29,7 @@ class HomeDeliveryTab extends StatelessWidget {
     required this.onRequestCallRecPermissions,
     required this.onOpenOverlaySettings,
     required this.onTogglePlayRecording,
+    this.onTogglePinRecording,
   });
 
   final List<CallRecordingItem> recordings;
@@ -46,6 +47,7 @@ class HomeDeliveryTab extends StatelessWidget {
   final VoidCallback onRequestCallRecPermissions;
   final VoidCallback onOpenOverlaySettings;
   final void Function(CallRecordingItem recording) onTogglePlayRecording;
+  final Future<void> Function(CallRecordingItem recording)? onTogglePinRecording;
 
   CallRecordingItem? _findRecordingByPath(String filePath) {
     if (filePath.isEmpty) return null;
@@ -254,6 +256,11 @@ class HomeDeliveryTab extends StatelessWidget {
                         tooltip:
                             playbackState.isPlaying ? 'Tạm dừng' : 'Tiếp tục',
                         visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 34,
+                          minHeight: 34,
+                        ),
                         icon: Icon(
                           playbackState.isPlaying
                               ? Icons.pause_circle
@@ -264,10 +271,37 @@ class HomeDeliveryTab extends StatelessWidget {
                         onPressed: () =>
                             onTogglePlayPauseActive(playbackState.isPlaying),
                       ),
+                      if (activeRec != null && onTogglePinRecording != null)
+                        IconButton(
+                          tooltip: activeRec.isPinned
+                              ? 'Bỏ ghim'
+                              : 'Ghim giữ miễn xóa 30 ngày',
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 32,
+                            minHeight: 34,
+                          ),
+                          icon: Icon(
+                            activeRec.isPinned
+                                ? Icons.push_pin
+                                : Icons.push_pin_outlined,
+                            color: activeRec.isPinned
+                                ? Colors.amber[300]
+                                : Colors.white70,
+                            size: 18,
+                          ),
+                          onPressed: () => onTogglePinRecording!(activeRec),
+                        ),
                       if (activeRec != null)
                         IconButton(
                           tooltip: 'Chia sẻ .m4a',
                           visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 32,
+                            minHeight: 34,
+                          ),
                           icon: const Icon(
                             Icons.share,
                             color: Colors.white70,
@@ -278,6 +312,11 @@ class HomeDeliveryTab extends StatelessWidget {
                       IconButton(
                         tooltip: 'Dừng phát',
                         visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 32,
+                          minHeight: 34,
+                        ),
                         icon: const Icon(
                           Icons.close,
                           color: Colors.white70,
@@ -287,6 +326,63 @@ class HomeDeliveryTab extends StatelessWidget {
                       ),
                     ],
                   ),
+                  if (activeRec != null &&
+                      (activeRec.isPinned || activeRec.hasNote))
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6, bottom: 2),
+                      child: Row(
+                        children: [
+                          if (activeRec.isPinned)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.amber.withValues(alpha: 0.2),
+                                borderRadius: BorderRadius.circular(5),
+                                border: Border.all(
+                                  color: Colors.amber[300]!,
+                                  width: 0.8,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.push_pin,
+                                    size: 11,
+                                    color: Colors.amber[200],
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    'Đã ghim',
+                                    style: TextStyle(
+                                      color: Colors.amber[100],
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          if (activeRec.isPinned && activeRec.hasNote)
+                            const SizedBox(width: 6),
+                          if (activeRec.hasNote)
+                            Expanded(
+                              child: Text(
+                                activeRec.note,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                   Row(
                     children: [
                       Text(
@@ -566,74 +662,230 @@ class HomeDeliveryTab extends StatelessWidget {
               children: [
                 Icon(Icons.history, color: Colors.blue[700], size: 20),
                 const SizedBox(width: 8),
-                Text(
-                  'Cuộc gọi gần nhất (${latestCalls.length})',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.blue[700],
+                Expanded(
+                  child: Text(
+                    'Cuộc gọi gần nhất (${latestCalls.length})',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.blue[700],
+                    ),
                   ),
                 ),
               ],
             ),
           ),
           _buildCallRecordingSummaryBar(),
-          ...latestCalls.map(
-            (call) => Card(
+          ...latestCalls.map((call) {
+            final matchedRecording = CallRecordingService.matchRecordingForCall(
+              call,
+              recordings,
+            );
+            return Card(
               margin: const EdgeInsets.only(bottom: 8),
               elevation: 2,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(10),
+                side: matchedRecording?.isPinned == true
+                    ? BorderSide(color: Colors.amber[300]!, width: 1)
+                    : BorderSide.none,
               ),
-              child: ListTile(
-                contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-                horizontalTitleGap: 10,
-                leading: _buildCallLeadingWithPlay(
-                  typeColor: _getCallTypeColor(call.callType),
-                  typeIcon: _getCallTypeIcon(call.callType),
-                  matchedRecording: CallRecordingService.matchRecordingForCall(
-                    call,
-                    recordings,
-                  ),
-                ),
-                title: Text(
-                  (call.name != null && call.name!.trim().isNotEmpty)
-                      ? call.name!.trim()
-                      : ((call.number != null && call.number!.trim().isNotEmpty)
-                            ? call.number!.trim()
-                            : 'Số không xác định'),
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 15,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: Text(
-                  '${call.formattedNumber ?? call.number ?? ''} · ${call.dateFormatted}',
-                  style: TextStyle(color: Colors.grey[600], fontSize: 13),
-                ),
-                trailing: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.blue[50],
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Text(
-                    '📞 ${call.talkDurationFormatted}',
-                    style: TextStyle(
-                      color: Colors.blue[700],
-                      fontWeight: FontWeight.bold,
-                      fontSize: 13,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                    horizontalTitleGap: 10,
+                    leading: _buildCallLeadingWithPlay(
+                      typeColor: _getCallTypeColor(call.callType),
+                      typeIcon: _getCallTypeIcon(call.callType),
+                      matchedRecording: matchedRecording,
+                    ),
+                    title: Text(
+                      (call.name != null && call.name!.trim().isNotEmpty)
+                          ? call.name!.trim()
+                          : ((call.number != null &&
+                                  call.number!.trim().isNotEmpty)
+                              ? call.number!.trim()
+                              : 'Số không xác định'),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 15,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      '${call.formattedNumber ?? call.number ?? ''} · ${call.dateFormatted}',
+                      style: TextStyle(color: Colors.grey[600], fontSize: 13),
+                    ),
+                    trailing: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.blue[50],
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        '📞 ${call.talkDurationFormatted}',
+                        style: TextStyle(
+                          color: Colors.blue[700],
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                        ),
+                      ),
                     ),
                   ),
-                ),
+                  if (matchedRecording != null)
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(12, 4, 8, 6),
+                      decoration: BoxDecoration(
+                        color: matchedRecording.isPinned
+                            ? Colors.amber[50]!.withValues(alpha: 0.5)
+                            : Colors.grey[50],
+                        borderRadius: const BorderRadius.vertical(
+                          bottom: Radius.circular(10),
+                        ),
+                        border: Border(
+                          top: BorderSide(
+                            color: matchedRecording.isPinned
+                                ? Colors.amber[200]!
+                                : Colors.grey.shade200,
+                          ),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Row(
+                              children: [
+                                if (matchedRecording.isPinned)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.amber[100],
+                                      borderRadius: BorderRadius.circular(5),
+                                      border: Border.all(
+                                        color: Colors.amber[300]!,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.push_pin,
+                                          size: 11,
+                                          color: Colors.amber[900],
+                                        ),
+                                        const SizedBox(width: 3),
+                                        Text(
+                                          'Đã ghim',
+                                          style: TextStyle(
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: Colors.amber[900],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                if (matchedRecording.isPinned &&
+                                    matchedRecording.hasNote)
+                                  const SizedBox(width: 6),
+                                if (matchedRecording.hasNote)
+                                  Expanded(
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          Icons.sticky_note_2_outlined,
+                                          size: 13,
+                                          color: Colors.blueGrey[700],
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Expanded(
+                                          child: Text(
+                                            matchedRecording.note,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              color: Colors.blueGrey[900],
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  )
+                                else if (!matchedRecording.isPinned)
+                                  Expanded(
+                                    child: Text(
+                                      'Ghi âm ${matchedRecording.formattedDuration}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: Colors.grey[600],
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          if (onTogglePinRecording != null)
+                            Tooltip(
+                              message: matchedRecording.isPinned
+                                  ? 'Bỏ ghim'
+                                  : 'Ghim giữ miễn xóa 30 ngày',
+                              child: TextButton.icon(
+                                onPressed: () =>
+                                    onTogglePinRecording!(matchedRecording),
+                                icon: Icon(
+                                  matchedRecording.isPinned
+                                      ? Icons.push_pin
+                                      : Icons.push_pin_outlined,
+                                  size: 14,
+                                  color: matchedRecording.isPinned
+                                      ? Colors.amber[900]
+                                      : Colors.grey[700],
+                                ),
+                                label: Text(
+                                  matchedRecording.isPinned
+                                      ? 'Bỏ ghim'
+                                      : 'Ghim',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: matchedRecording.isPinned
+                                        ? Colors.amber[900]
+                                        : Colors.grey[800],
+                                  ),
+                                ),
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  minimumSize: const Size(0, 28),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                ],
               ),
-            ),
-          ),
+            );
+          }),
         ],
       ),
     );

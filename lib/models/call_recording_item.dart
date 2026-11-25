@@ -1,4 +1,6 @@
 class CallRecordingItem {
+  static const int maxNoteLength = 200;
+
   final String id;
   final String filePath;
   final String phoneNumber;
@@ -13,6 +15,8 @@ class CallRecordingItem {
   final String audioSource;
   final int peakAmplitude;
   final String origin;
+  final bool isPinned;
+  final String note;
 
   const CallRecordingItem({
     required this.id,
@@ -29,6 +33,8 @@ class CallRecordingItem {
     required this.audioSource,
     this.peakAmplitude = -1,
     this.origin = 'in_app',
+    this.isPinned = false,
+    this.note = '',
   });
 
   factory CallRecordingItem.fromMap(Map<dynamic, dynamic> map) {
@@ -47,8 +53,71 @@ class CallRecordingItem {
       audioSource: (map['audioSource'] ?? 'VOICE_RECOGNITION').toString(),
       peakAmplitude: _asInt(map['peakAmplitude'], -1),
       origin: (map['origin'] ?? 'in_app').toString(),
+      isPinned: _asBool(map['isPinned']),
+      note: normalizeNote(map['note']?.toString()),
     );
   }
+
+  CallRecordingItem copyWith({
+    String? id,
+    String? filePath,
+    String? phoneNumber,
+    String? normalizedNumber,
+    String? contactName,
+    int? callType,
+    int? callLogId,
+    int? startedAtMs,
+    int? endedAtMs,
+    int? durationMs,
+    int? fileSizeBytes,
+    String? audioSource,
+    int? peakAmplitude,
+    String? origin,
+    bool? isPinned,
+    String? note,
+  }) {
+    return CallRecordingItem(
+      id: id ?? this.id,
+      filePath: filePath ?? this.filePath,
+      phoneNumber: phoneNumber ?? this.phoneNumber,
+      normalizedNumber: normalizedNumber ?? this.normalizedNumber,
+      contactName: contactName ?? this.contactName,
+      callType: callType ?? this.callType,
+      callLogId: callLogId ?? this.callLogId,
+      startedAtMs: startedAtMs ?? this.startedAtMs,
+      endedAtMs: endedAtMs ?? this.endedAtMs,
+      durationMs: durationMs ?? this.durationMs,
+      fileSizeBytes: fileSizeBytes ?? this.fileSizeBytes,
+      audioSource: audioSource ?? this.audioSource,
+      peakAmplitude: peakAmplitude ?? this.peakAmplitude,
+      origin: origin ?? this.origin,
+      isPinned: isPinned ?? this.isPinned,
+      note: note != null ? normalizeNote(note) : this.note,
+    );
+  }
+
+  Map<String, dynamic> toMap() {
+    return <String, dynamic>{
+      'id': id,
+      'filePath': filePath,
+      'phoneNumber': phoneNumber,
+      'normalizedNumber': normalizedNumber,
+      'contactName': contactName,
+      'callType': callType,
+      'callLogId': callLogId,
+      'startedAt': startedAtMs,
+      'endedAt': endedAtMs,
+      'durationMs': durationMs,
+      'fileSizeBytes': fileSizeBytes,
+      'audioSource': audioSource,
+      'peakAmplitude': peakAmplitude,
+      'origin': origin,
+      'isPinned': isPinned,
+      'note': note,
+    };
+  }
+
+  bool get hasNote => note.trim().isNotEmpty;
 
   DateTime get startedAt => DateTime.fromMillisecondsSinceEpoch(startedAtMs);
   DateTime get endedAt => DateTime.fromMillisecondsSinceEpoch(endedAtMs);
@@ -184,6 +253,30 @@ class CallRecordingItem {
       default:
         return 'Tự động (Thử MIC -> Camcorder -> Voice Recognition)';
     }
+  }
+
+  static String normalizeNote(String? raw) {
+    if (raw == null) return '';
+    final trimmed = raw.trim();
+    if (trimmed.length <= maxNoteLength) return trimmed;
+    var end = maxNoteLength;
+    if (end > 0) {
+      final lastUnit = trimmed.codeUnitAt(end - 1);
+      if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) {
+        end -= 1;
+      }
+    }
+    return trimmed.substring(0, end);
+  }
+
+  static bool _asBool(dynamic value, [bool fallback = false]) {
+    if (value == null) return fallback;
+    if (value is bool) return value;
+    if (value is num) return value != 0;
+    final normalized = value.toString().trim().toLowerCase();
+    if (normalized == 'true' || normalized == '1') return true;
+    if (normalized == 'false' || normalized == '0') return false;
+    return fallback;
   }
 
   static int _asInt(dynamic value, [int fallback = 0]) {

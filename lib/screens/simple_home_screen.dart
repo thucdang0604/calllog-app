@@ -181,7 +181,9 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
           x.fileSizeBytes != y.fileSizeBytes ||
           x.callLogId != y.callLogId ||
           x.peakAmplitude != y.peakAmplitude ||
-          x.audioSource != y.audioSource) {
+          x.audioSource != y.audioSource ||
+          x.isPinned != y.isPinned ||
+          x.note != y.note) {
         return false;
       }
     }
@@ -297,6 +299,60 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
   Future<void> _seekAudio(int positionMs) async {
     final next = await CallRecordingService.seekTo(positionMs);
     if (mounted) _playbackStateNotifier.value = next;
+  }
+
+  Future<void> _togglePinRecording(CallRecordingItem recording) async {
+    final nextPinned = !recording.isPinned;
+    try {
+      final updated = await CallRecordingService.setPinned(
+        recording.id,
+        nextPinned,
+      );
+      if (!mounted) return;
+      if (!updated) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: const Text('Không cập nhật được trạng thái ghim'),
+              backgroundColor: Colors.orange[800],
+            ),
+          );
+        return;
+      }
+      setState(() {
+        _recordings = _recordings
+            .map(
+              (item) => item.id == recording.id
+                  ? item.copyWith(isPinned: nextPinned)
+                  : item,
+            )
+            .toList(growable: false);
+      });
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              nextPinned
+                  ? 'Đã ghim — miễn tự xóa sau 30 ngày'
+                  : 'Đã bỏ ghim',
+            ),
+            backgroundColor:
+                nextPinned ? Colors.amber[800] : Colors.blueGrey[700],
+          ),
+        );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('Không cập nhật được trạng thái ghim: $e'),
+            backgroundColor: Colors.red[700],
+          ),
+        );
+    }
   }
 
   // --- App update, default SMS status, and call logs ---
@@ -844,6 +900,7 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
                     onOpenOverlaySettings:
                         CallRecordingService.openOverlaySettings,
                     onTogglePlayRecording: _togglePlayRecording,
+                    onTogglePinRecording: _togglePinRecording,
                   ),
                 ),
                 _LazyKeepAliveTab(
