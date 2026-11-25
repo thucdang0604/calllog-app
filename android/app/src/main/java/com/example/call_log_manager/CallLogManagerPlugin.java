@@ -34,6 +34,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -60,6 +61,7 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
     private static final int CALL_REC_PERMISSION_REQUEST_CODE = 1006;
     private static final int SYSTEM_CALL_REC_FOLDER_REQUEST_CODE = 1007;
     private static final int SYSTEM_CALL_REC_MEDIA_PERMISSION_REQUEST_CODE = 1008;
+    private static final int BATCH_EXPORT_PAYMENT_PODS_PERMISSION_REQUEST_CODE = 1009;
 
     private MethodChannel channel;
     private EventChannel paymentTrackingEvents;
@@ -76,6 +78,9 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
     private Result pendingIncomingSmsPermissionResult;
     private Result pendingPaymentImagePermissionResult;
     private String pendingPaymentImageRecordId;
+    private Result pendingBatchPodPermissionResult;
+    private List<String> pendingBatchPodIds;
+    private boolean pendingBatchPodMarkDone = true;
     private final ExecutorService backgroundExecutor = Executors.newFixedThreadPool(3);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Object barcodeFileLock = new Object();
@@ -181,6 +186,12 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
             pendingPaymentImagePermissionResult = null;
             pendingPaymentImageRecordId = null;
         }
+        if (pendingBatchPodPermissionResult != null) {
+            pendingBatchPodPermissionResult.error("DETACHED", "Activity đã đóng khi chờ quyền lưu ảnh", null);
+            pendingBatchPodPermissionResult = null;
+            pendingBatchPodIds = null;
+            pendingBatchPodMarkDone = true;
+        }
         if (pendingPaymentBackupResult != null) {
             pendingPaymentBackupResult.success(null);
             pendingPaymentBackupResult = null;
@@ -258,6 +269,9 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                 break;
             case "savePaymentTrackingImage":
                 savePaymentTrackingImage(call, result);
+                break;
+            case "batchExportPaymentPods":
+                batchExportPaymentPods(call, result);
                 break;
             case "recapturePaymentOrder":
                 recapturePaymentOrder(call, result);
@@ -732,7 +746,7 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                 JSONObject record = records.optJSONObject(index);
                 if (record == null) continue;
 
-                Map<String, Object> item = new HashMap<>(18);
+                Map<String, Object> item = new HashMap<>(20);
                 item.put("id", record.optString("id", ""));
                 item.put("phone", record.optString("phone", ""));
                 item.put("channel", record.optString("channel", "sms"));
@@ -742,6 +756,7 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                 item.put("sentAt", record.optLong("sentAt", 0L));
                 item.put("status", record.optString("status", "pending"));
                 item.put("receivedAt", record.isNull("receivedAt") ? null : record.optLong("receivedAt", 0L));
+                item.put("doneAt", record.isNull("doneAt") ? 0L : record.optLong("doneAt", 0L));
                 item.put("smsStatus", record.optString("smsStatus", ""));
                 item.put("deliveryStatus", record.optString("deliveryStatus", ""));
                 item.put("orderCode", record.optString("orderCode", ""));
@@ -1133,6 +1148,124 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
         });
     }
 
+    private void batchExportPaymentPods(MethodCall call, Result result) {
+        Object rawIds = call.argument("ids");
+        List<String> uniqueIds = new ArrayList<>();
+        if (rawIds instanceof List<?>) {
+            LinkedHashSet<String> seen = new LinkedHashSet<>();
+            for (Object item : (List<?>) rawIds) {
+                if (item instanceof String) {
+                    String trimmed = ((String) item).trim();
+                    if (!trimmed.isEmpty() && seen.add(trimmed)) {
+                        uniqueIds.add(trimmed);
+                    }
+                }
+            }
+        }
+        Boolean markDoneArg = call.argument("markDone");
+        final boolean markDone = markDoneArg == null || markDoneArg;
+
+        if (uniqueIds.isEmpty()) {
+            Map<String, Object> emptySummary = new HashMap<>(8);
+            emptySummary.put("requested", 0);
+            emptySummary.put("exported", 0);
+            emptySummary.put("markedDone", 0);
+            emptySummary.put("failed", 0);
+            emptySummary.put("missing", 0);
+            result.success(emptySummary);
+            return;
+        }
+
+        if (context == null) {
+            result.error("NO_CONTEXT", "Application context is null", null);
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P
+            && ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED) {
+            if (activity == null) {
+                result.error("PERMISSION_DENIED", "Cần quyền lưu ảnh vào thiết bị", null);
+                return;
+            }
+            if (pendingBatchPodPermissionResult != null) {
+                result.error("PERMISSION_IN_PROGRESS", "Đang chờ cấp quyền lưu ảnh", null);
+                return;
+            }
+            pendingBatchPodPermissionResult = result;
+            pendingBatchPodIds = uniqueIds;
+            pendingBatchPodMarkDone = markDone;
+            ActivityCompat.requestPermissions(
+                activity,
+                new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE},
+                BATCH_EXPORT_PAYMENT_PODS_PERMISSION_REQUEST_CODE
+            );
+            return;
+        }
+
+        executeBatchExportPaymentPods(uniqueIds, markDone, result);
+    }
+
+    private void executeBatchExportPaymentPods(List<String> uniqueIds, boolean markDone, Result result) {
+        final Context appContext = context;
+        if (appContext == null) {
+            result.error("NO_CONTEXT", "Application context is null", null);
+            return;
+        }
+        final List<String> idsCopy = new ArrayList<>(uniqueIds);
+        backgroundExecutor.execute(() -> {
+            try {
+                final int requestedCount = idsCopy.size();
+                final List<String> exportedIds = new ArrayList<>(requestedCount);
+                int failedCount = 0;
+                int missingCount = 0;
+
+                for (String id : idsCopy) {
+                    JSONObject record = PaymentTrackingStore.findRecord(appContext, id);
+                    if (record == null) {
+                        missingCount++;
+                        continue;
+                    }
+                    String imagePath = record.optString("imagePath", "").trim();
+                    if (imagePath.isEmpty() || !new File(imagePath).isFile()) {
+                        missingCount++;
+                        continue;
+                    }
+                    String displayLabel = record.optString("orderCode", "").trim();
+                    if (displayLabel.isEmpty()) {
+                        displayLabel = record.optString("phone", "").trim();
+                    }
+                    try {
+                        PaymentReceiptImageExporter.save(appContext, imagePath, displayLabel);
+                        exportedIds.add(id);
+                    } catch (Exception exportError) {
+                        Log.w("CallLogManagerPlugin", "Batch POD export failed for record " + id, exportError);
+                        failedCount++;
+                    }
+                }
+
+                int markedDoneCount = 0;
+                if (markDone && !exportedIds.isEmpty()) {
+                    markedDoneCount = PaymentTrackingStore.markDoneBatch(appContext, exportedIds);
+                    if (markedDoneCount > 0) {
+                        FloatingWindowService.refreshPaymentQueueIfVisible();
+                    }
+                }
+
+                final Map<String, Object> summary = new HashMap<>(8);
+                summary.put("requested", requestedCount);
+                summary.put("exported", exportedIds.size());
+                summary.put("markedDone", markedDoneCount);
+                summary.put("failed", failedCount);
+                summary.put("missing", missingCount);
+                mainHandler.post(() -> result.success(summary));
+            } catch (Exception error) {
+                Log.e("CallLogManagerPlugin", "Batch POD export failed unexpectedly", error);
+                mainHandler.post(() -> result.error("BATCH_EXPORT_POD_FAILED", error.getMessage(), null));
+            }
+        });
+    }
+
     private void recapturePaymentOrder(MethodCall call, Result result) {
         final String rawId = call.argument("id");
         final String id = rawId == null ? "" : rawId.trim();
@@ -1460,6 +1593,24 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                     savePaymentTrackingImageToGallery(recordId, saveResult);
                 } else {
                     saveResult.error("PERMISSION_DENIED", "Chưa được cấp quyền lưu ảnh", null);
+                }
+            }
+            return true;
+        }
+        if (requestCode == BATCH_EXPORT_PAYMENT_PODS_PERMISSION_REQUEST_CODE) {
+            boolean granted = grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            Result batchResult = pendingBatchPodPermissionResult;
+            List<String> batchIds = pendingBatchPodIds;
+            boolean markDone = pendingBatchPodMarkDone;
+            pendingBatchPodPermissionResult = null;
+            pendingBatchPodIds = null;
+            pendingBatchPodMarkDone = true;
+            if (batchResult != null) {
+                if (granted && batchIds != null) {
+                    executeBatchExportPaymentPods(batchIds, markDone, batchResult);
+                } else {
+                    batchResult.error("PERMISSION_DENIED", "Chưa được cấp quyền lưu ảnh", null);
                 }
             }
             return true;
