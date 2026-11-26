@@ -74,18 +74,36 @@ public final class IncomingSmsReceiver extends BroadcastReceiver {
                     }
 
                     int matchedRecords = 0;
+                    int bankSuggestions = 0;
+                    final boolean bankMatchEnabled = PaymentTrackingStore.isBankSmsMatchEnabled(appContext);
                     for (Map.Entry<String, StringBuilder> entry : messagesBySender.entrySet()) {
+                        String sender = entry.getKey();
+                        String body = entry.getValue().toString();
+                        long receivedAt = receivedAtBySender.getOrDefault(sender, System.currentTimeMillis());
                         matchedRecords += PaymentTrackingStore.recordCustomerReply(
                             appContext,
-                            entry.getKey(),
-                            entry.getValue().toString(),
-                            receivedAtBySender.getOrDefault(entry.getKey(), System.currentTimeMillis())
+                            sender,
+                            body,
+                            receivedAt
                         );
+                        if (bankMatchEnabled && PaymentTrackingStore.recordBankCreditSuggestion(
+                            appContext,
+                            sender,
+                            body,
+                            receivedAt
+                        )) {
+                            bankSuggestions++;
+                        }
                     }
 
                     if (matchedRecords > 0) {
                         Log.i(TAG, "Customer reply matched " + matchedRecords + " pending payment record(s)");
                         PaymentTrackingEventBus.notifyRecordsChanged();
+                    }
+                    if (bankSuggestions > 0) {
+                        Log.i(TAG, "Bank credit SMS suggested match for " + bankSuggestions + " pending payment record(s)");
+                    }
+                    if (matchedRecords > 0 || bankSuggestions > 0) {
                         FloatingWindowService.refreshPaymentQueueIfVisible();
                     }
                 } finally {

@@ -12,8 +12,14 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -25,7 +31,12 @@ final class PaymentTrackingStore {
     private static final String PREFS_NAME = "payment_tracking";
     private static final String KEY_RECORDS = "records";
     private static final String KEY_MIGRATED = "records_migrated_to_sqlite";
+    private static final String KEY_BANK_SMS_MATCH_ENABLED = "bank_sms_match_enabled";
+    private static final String KEY_BANK_SMS_MATCH_SENDERS = "bank_sms_match_senders";
+    private static final int MAX_CUSTOM_BANK_SENDERS = 50;
+    private static final int MAX_BANK_SENDER_LENGTH = 32;
     private static final String DATABASE_NAME = "payment_tracking.db";
+    private static final int DB_VERSION = 2;
     private static final String TABLE = "records";
     private static final Pattern NON_DIGITS_PATTERN = Pattern.compile("\\D");
     private static DatabaseHelper helper;
@@ -35,7 +46,7 @@ final class PaymentTrackingStore {
 
     private static final class DatabaseHelper extends SQLiteOpenHelper {
         DatabaseHelper(Context context) {
-            super(context, DATABASE_NAME, null, 1);
+            super(context, DATABASE_NAME, null, DB_VERSION);
             setWriteAheadLoggingEnabled(true);
         }
 
@@ -49,13 +60,48 @@ final class PaymentTrackingStore {
                 + "status TEXT NOT NULL DEFAULT 'pending', "
                 + "sent_at INTEGER NOT NULL DEFAULT 0, "
                 + "sms_status TEXT NOT NULL DEFAULT '', "
+                + "bank_match_suggested INTEGER NOT NULL DEFAULT 0, "
+                + "bank_match_sender TEXT NOT NULL DEFAULT '', "
+                + "bank_match_amount TEXT NOT NULL DEFAULT '', "
+                + "bank_match_snippet TEXT NOT NULL DEFAULT '', "
+                + "bank_match_at INTEGER NOT NULL DEFAULT 0, "
+                + "bank_match_ambiguous INTEGER NOT NULL DEFAULT 0, "
                 + "record_json TEXT NOT NULL)");
             db.execSQL("CREATE INDEX records_phone_status_idx ON " + TABLE
                 + " (phone_norm, status, channel, sent_at)");
         }
 
         @Override
-        public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {}
+        public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+            if (oldVersion < 2) {
+                Set<String> existingColumns = new HashSet<>();
+                try (Cursor cursor = db.rawQuery("PRAGMA table_info(" + TABLE + ")", null)) {
+                    int nameIdx = cursor.getColumnIndex("name");
+                    while (cursor.moveToNext()) {
+                        if (nameIdx >= 0) {
+                            existingColumns.add(cursor.getString(nameIdx));
+                        }
+                    }
+                }
+                addColumnIfMissing(db, existingColumns, "bank_match_suggested", "INTEGER NOT NULL DEFAULT 0");
+                addColumnIfMissing(db, existingColumns, "bank_match_sender", "TEXT NOT NULL DEFAULT ''");
+                addColumnIfMissing(db, existingColumns, "bank_match_amount", "TEXT NOT NULL DEFAULT ''");
+                addColumnIfMissing(db, existingColumns, "bank_match_snippet", "TEXT NOT NULL DEFAULT ''");
+                addColumnIfMissing(db, existingColumns, "bank_match_at", "INTEGER NOT NULL DEFAULT 0");
+                addColumnIfMissing(db, existingColumns, "bank_match_ambiguous", "INTEGER NOT NULL DEFAULT 0");
+            }
+        }
+
+        private static void addColumnIfMissing(
+            SQLiteDatabase db,
+            Set<String> existingColumns,
+            String columnName,
+            String definition
+        ) {
+            if (!existingColumns.contains(columnName)) {
+                db.execSQL("ALTER TABLE " + TABLE + " ADD COLUMN " + columnName + " " + definition);
+            }
+        }
     }
 
     private static SQLiteDatabase database(Context context) {
@@ -257,39 +303,308 @@ final class PaymentTrackingStore {
         if (normalizedSender.isEmpty() || message == null || message.trim().isEmpty()) return 0;
 
         SQLiteDatabase db = database(context);
-        java.util.ArrayList<JSONObject> matches = new java.util.ArrayList<>();
+        List<SmsReplyMatcher.PendingCandidate> candidates = new ArrayList<>();
+        Map<String, JSONObject> recordsById = new LinkedHashMap<>();
         try (Cursor cursor = db.query(TABLE, new String[] {"record_json"},
             "phone_norm=? AND status=? AND channel=? AND sent_at<=? AND (sms_status=? OR sms_status=?)",
-            new String[] {normalizedSender, "pending", "sms", String.valueOf(receivedAt), "sent", ""},
+            new String[] {normalizedSender, STATUS_PENDING, "sms", String.valueOf(receivedAt), "sent", ""},
             null, null, "created_at ASC")) {
             while (cursor.moveToNext()) {
                 try {
-                    matches.add(new JSONObject(cursor.getString(0)));
+                    JSONObject record = new JSONObject(cursor.getString(0));
+                    String id = record.optString("id", "");
+                    if (id.isEmpty()) continue;
+                    recordsById.put(id, record);
+                    candidates.add(new SmsReplyMatcher.PendingCandidate(
+                        id,
+                        record.optString("orderCode", ""),
+                        SmsReplyMatcher.parseVndAmountString(record.optString("amount", "")),
+                        record.optLong("sentAt", 0L),
+                        record.optLong("createdAt", 0L),
+                        record.optBoolean("bankMatchSuggested", false)
+                    ));
                 } catch (JSONException ignored) {
                     // Skip a corrupt row and continue matching the rest.
                 }
             }
         }
-        if (matches.isEmpty()) return 0;
+        if (candidates.isEmpty()) return 0;
+
+        SmsReplyMatcher.PendingCandidate target = SmsReplyMatcher.matchCustomerReplyTarget(message, candidates);
+        if (target == null) return 0;
+        JSONObject targetRecord = recordsById.get(target.id);
+        if (targetRecord == null) return 0;
 
         db.beginTransaction();
         try {
-            for (JSONObject record : matches) {
-                try {
-                    record.put("customerReplied", true);
-                    record.put("replyPhone", senderPhone);
-                    record.put("replyMessage", message.trim());
-                    record.put("replyReceivedAt", receivedAt);
-                    putRecord(db, record, false);
-                } catch (JSONException ignored) {
-                    // Keep processing other matching records.
-                }
-            }
+            targetRecord.put("customerReplied", true);
+            targetRecord.put("replyPhone", senderPhone);
+            targetRecord.put("replyMessage", message.trim());
+            targetRecord.put("replyReceivedAt", receivedAt);
+            putRecord(db, targetRecord, false);
             db.setTransactionSuccessful();
+        } catch (JSONException ignored) {
+            return 0;
         } finally {
             db.endTransaction();
         }
-        return matches.size();
+        return 1;
+    }
+
+    static boolean recordBankCreditSuggestion(Context context, String sender, String body, long receivedAt) {
+        if (context == null || !isBankSmsMatchEnabled(context)) return false;
+        Set<String> allowedSenders = getBankSmsMatchSendersSet(context);
+        SmsReplyMatcher.ParsedBankCredit credit = SmsReplyMatcher.parseBankCreditSms(sender, body, allowedSenders);
+        if (credit == null) return false;
+
+        final long effectiveAt = receivedAt > 0L ? receivedAt : System.currentTimeMillis();
+        final boolean matched;
+        synchronized (PaymentTrackingStore.class) {
+            SQLiteDatabase db = database(context);
+            List<SmsReplyMatcher.PendingCandidate> candidates = new ArrayList<>();
+            Map<String, JSONObject> recordsById = new LinkedHashMap<>();
+            try (Cursor cursor = db.query(
+                TABLE,
+                new String[] {"record_json"},
+                "status=? AND (channel=? OR sms_status=? OR sms_status=? OR sms_status=?)",
+                new String[] {STATUS_PENDING, "zalo", "sent", "simulated", ""},
+                null,
+                null,
+                "created_at ASC"
+            )) {
+                while (cursor.moveToNext()) {
+                    try {
+                        JSONObject record = new JSONObject(cursor.getString(0));
+                        String id = record.optString("id", "");
+                        if (id.isEmpty()) continue;
+                        recordsById.put(id, record);
+                        candidates.add(new SmsReplyMatcher.PendingCandidate(
+                            id,
+                            record.optString("orderCode", ""),
+                            SmsReplyMatcher.parseVndAmountString(record.optString("amount", "")),
+                            record.optLong("sentAt", 0L),
+                            record.optLong("createdAt", 0L),
+                            record.optBoolean("bankMatchSuggested", false)
+                        ));
+                    } catch (JSONException ignored) {
+                        // Skip a corrupt row and continue matching the rest.
+                    }
+                }
+            }
+
+            SmsReplyMatcher.BankMatchResult match = SmsReplyMatcher.matchBankCreditToPending(credit, candidates);
+            if (match == null) return false;
+            JSONObject targetRecord = recordsById.get(match.candidate.id);
+            if (targetRecord == null) return false;
+
+            db.beginTransaction();
+            try {
+                // Only set bank suggestion metadata; NEVER auto-mark status as received.
+                targetRecord.put("bankMatchSuggested", true);
+                targetRecord.put("bankMatchSender", credit.sender);
+                targetRecord.put("bankMatchAmount", credit.formattedAmount);
+                targetRecord.put("bankMatchSnippet", credit.snippet);
+                targetRecord.put("bankMatchAt", effectiveAt);
+                targetRecord.put("bankMatchAmbiguous", match.multipleSameAmount);
+                matched = putRecord(db, targetRecord, false) != -1;
+                if (matched) {
+                    db.setTransactionSuccessful();
+                }
+            } catch (JSONException ignored) {
+                return false;
+            } finally {
+                db.endTransaction();
+            }
+        }
+        if (matched) {
+            PaymentTrackingEventBus.notifyRecordsChanged();
+        }
+        return matched;
+    }
+
+    static boolean reassignCustomerReply(Context context, String fromId, String toId) {
+        if (context == null || fromId == null || toId == null) return false;
+        final String trimmedFrom = fromId.trim();
+        final String trimmedTo = toId.trim();
+        if (trimmedFrom.isEmpty() || trimmedTo.isEmpty() || trimmedFrom.equals(trimmedTo)) {
+            return false;
+        }
+
+        final boolean reassigned;
+        synchronized (PaymentTrackingStore.class) {
+            SQLiteDatabase db = database(context);
+            db.beginTransaction();
+            try {
+                JSONObject fromRecord = findRecordLocked(db, trimmedFrom);
+                JSONObject toRecord = findRecordLocked(db, trimmedTo);
+                if (fromRecord == null || toRecord == null) {
+                    return false;
+                }
+                String fromPhone = normalizePhone(fromRecord.optString("phone", ""));
+                String toPhone = normalizePhone(toRecord.optString("phone", ""));
+                if (fromPhone.isEmpty() || !fromPhone.equals(toPhone)) {
+                    return false;
+                }
+                if (!fromRecord.optBoolean("customerReplied", false)) {
+                    return false;
+                }
+
+                String replyPhone = fromRecord.optString("replyPhone", fromRecord.optString("phone", ""));
+                String replyMessage = fromRecord.optString("replyMessage", "");
+                long replyReceivedAt = fromRecord.optLong("replyReceivedAt", 0L);
+                boolean manualZalo = fromRecord.optBoolean("zaloReplyManuallyRecorded", false);
+
+                toRecord.put("customerReplied", true);
+                toRecord.put("replyPhone", replyPhone);
+                toRecord.put("replyMessage", replyMessage);
+                toRecord.put("replyReceivedAt", replyReceivedAt);
+                if (manualZalo) {
+                    toRecord.put("zaloReplyManuallyRecorded", true);
+                }
+
+                fromRecord.put("customerReplied", false);
+                fromRecord.put("replyPhone", "");
+                fromRecord.put("replyMessage", "");
+                fromRecord.put("replyReceivedAt", 0L);
+                fromRecord.remove("zaloReplyManuallyRecorded");
+
+                boolean fromSaved = putRecord(db, fromRecord, false) != -1;
+                boolean toSaved = putRecord(db, toRecord, false) != -1;
+                reassigned = fromSaved && toSaved;
+                if (reassigned) {
+                    db.setTransactionSuccessful();
+                }
+            } catch (JSONException ignored) {
+                return false;
+            } finally {
+                db.endTransaction();
+            }
+        }
+        if (reassigned) {
+            PaymentTrackingEventBus.notifyRecordsChanged();
+        }
+        return reassigned;
+    }
+
+    static boolean dismissBankSuggestion(Context context, String id) {
+        if (context == null || id == null || id.trim().isEmpty()) return false;
+        final String trimmedId = id.trim();
+        final boolean updated;
+        synchronized (PaymentTrackingStore.class) {
+            SQLiteDatabase db = database(context);
+            JSONObject record = findRecordLocked(db, trimmedId);
+            if (record == null) return false;
+            try {
+                clearBankSuggestionFields(record);
+            } catch (JSONException ignored) {
+                return false;
+            }
+            updated = putRecord(db, record, false) != -1;
+        }
+        if (updated) {
+            PaymentTrackingEventBus.notifyRecordsChanged();
+        }
+        return updated;
+    }
+
+    static boolean isBankSmsMatchEnabled(Context context) {
+        if (context == null) return false;
+        SharedPreferences prefs = context.getApplicationContext()
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        return prefs.getBoolean(KEY_BANK_SMS_MATCH_ENABLED, false);
+    }
+
+    static List<String> getBankSmsMatchSenders(Context context) {
+        if (context == null) {
+            return new ArrayList<>(SmsReplyMatcher.DEFAULT_BANK_SENDERS);
+        }
+        SharedPreferences prefs = context.getApplicationContext()
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String raw = prefs.getString(KEY_BANK_SMS_MATCH_SENDERS, null);
+        if (raw == null) {
+            return new ArrayList<>(SmsReplyMatcher.DEFAULT_BANK_SENDERS);
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<String> parsed = new ArrayList<>();
+        if (trimmed.startsWith("[")) {
+            try {
+                JSONArray array = new JSONArray(trimmed);
+                for (int i = 0; i < array.length(); i++) {
+                    String item = array.optString(i, "").trim();
+                    if (!item.isEmpty()) {
+                        parsed.add(item);
+                    }
+                }
+                return sanitizeBankSenders(parsed);
+            } catch (JSONException ignored) {
+                // Fall back to CSV split below.
+            }
+        }
+        for (String part : trimmed.split(",")) {
+            String item = part.trim();
+            if (!item.isEmpty()) {
+                parsed.add(item);
+            }
+        }
+        return sanitizeBankSenders(parsed);
+    }
+
+    static Set<String> getBankSmsMatchSendersSet(Context context) {
+        return new LinkedHashSet<>(getBankSmsMatchSenders(context));
+    }
+
+    static Map<String, Object> getBankSmsMatchConfig(Context context) {
+        Map<String, Object> config = new HashMap<>(4);
+        config.put("enabled", isBankSmsMatchEnabled(context));
+        config.put("senders", getBankSmsMatchSenders(context));
+        config.put("presets", new ArrayList<>(SmsReplyMatcher.DEFAULT_BANK_SENDERS));
+        return config;
+    }
+
+    static boolean saveBankSmsMatchConfig(Context context, boolean enabled, List<String> senders) {
+        if (context == null) return false;
+        List<String> sanitized = senders == null
+            ? new ArrayList<>(SmsReplyMatcher.DEFAULT_BANK_SENDERS)
+            : sanitizeBankSenders(senders);
+        JSONArray json = new JSONArray();
+        for (String sender : sanitized) {
+            json.put(sender);
+        }
+        SharedPreferences prefs = context.getApplicationContext()
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        return prefs.edit()
+            .putBoolean(KEY_BANK_SMS_MATCH_ENABLED, enabled)
+            .putString(KEY_BANK_SMS_MATCH_SENDERS, json.toString())
+            .commit();
+    }
+
+    private static List<String> sanitizeBankSenders(List<String> rawSenders) {
+        List<String> result = new ArrayList<>();
+        Set<String> seenNormalized = new HashSet<>();
+        if (rawSenders == null) return result;
+        for (String raw : rawSenders) {
+            if (result.size() >= MAX_CUSTOM_BANK_SENDERS) break;
+            if (raw == null) continue;
+            String trimmed = raw.trim();
+            if (trimmed.isEmpty() || trimmed.length() > MAX_BANK_SENDER_LENGTH) continue;
+            if (SmsReplyMatcher.isPersonalPhoneNumber(trimmed)) continue;
+            String normalized = SmsReplyMatcher.normalizeSenderId(trimmed);
+            if (normalized.isEmpty() || !seenNormalized.add(normalized)) continue;
+            result.add(trimmed);
+        }
+        return result;
+    }
+
+    private static void clearBankSuggestionFields(JSONObject record) throws JSONException {
+        record.put("bankMatchSuggested", false);
+        record.put("bankMatchSender", "");
+        record.put("bankMatchAmount", "");
+        record.put("bankMatchSnippet", "");
+        record.put("bankMatchAt", 0L);
+        record.put("bankMatchAmbiguous", false);
     }
 
     static synchronized boolean setOrderCapture(Context context, String id, String orderCode, String imagePath, long capturedAt) {
@@ -347,6 +662,9 @@ final class PaymentTrackingStore {
             try {
                 record.put("status", received ? "received" : "pending");
                 record.put("receivedAt", received ? System.currentTimeMillis() : JSONObject.NULL);
+                if (received) {
+                    clearBankSuggestionFields(record);
+                }
             } catch (JSONException ignored) {}
         });
     }
@@ -360,11 +678,13 @@ final class PaymentTrackingStore {
                     if (record.optLong("receivedAt", 0L) <= 0) {
                         record.put("receivedAt", System.currentTimeMillis());
                     }
+                    clearBankSuggestionFields(record);
                 } else if (STATUS_DONE.equals(status)) {
                     if (record.optLong("doneAt", 0L) <= 0) {
                         record.put("doneAt", System.currentTimeMillis());
                     }
                     record.put("podDownloaded", true);
+                    clearBankSuggestionFields(record);
                 } else if (STATUS_PENDING.equals(status)) {
                     record.put("receivedAt", JSONObject.NULL);
                 }
@@ -396,7 +716,8 @@ final class PaymentTrackingStore {
                     boolean alreadyDone = STATUS_DONE.equals(record.optString("status", ""));
                     if (alreadyDone
                         && record.optLong("doneAt", 0L) > 0L
-                        && record.optBoolean("podDownloaded", false)) {
+                        && record.optBoolean("podDownloaded", false)
+                        && !record.optBoolean("bankMatchSuggested", false)) {
                         continue;
                     }
                     try {
@@ -405,6 +726,7 @@ final class PaymentTrackingStore {
                             record.put("doneAt", now);
                         }
                         record.put("podDownloaded", true);
+                        clearBankSuggestionFields(record);
                     } catch (JSONException ignored) {
                         continue;
                     }
@@ -513,6 +835,12 @@ final class PaymentTrackingStore {
         values.put("status", record.optString("status", "pending"));
         values.put("sent_at", record.optLong("sentAt", 0L));
         values.put("sms_status", record.optString("smsStatus", ""));
+        values.put("bank_match_suggested", record.optBoolean("bankMatchSuggested", false) ? 1 : 0);
+        values.put("bank_match_sender", record.optString("bankMatchSender", ""));
+        values.put("bank_match_amount", record.optString("bankMatchAmount", ""));
+        values.put("bank_match_snippet", record.optString("bankMatchSnippet", ""));
+        values.put("bank_match_at", record.optLong("bankMatchAt", 0L));
+        values.put("bank_match_ambiguous", record.optBoolean("bankMatchAmbiguous", false) ? 1 : 0);
         values.put("record_json", record.toString());
         return db.insertWithOnConflict(TABLE, null, values,
             ignoreDuplicate ? SQLiteDatabase.CONFLICT_IGNORE : SQLiteDatabase.CONFLICT_REPLACE);
