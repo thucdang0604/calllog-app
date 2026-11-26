@@ -25,6 +25,7 @@ import 'barcode_scanner_screen.dart';
 import 'call_recordings_screen.dart';
 import 'payment_account_settings_screen.dart';
 import 'payment_reconciliation_screen.dart';
+import 'shift_summary_screen.dart';
 
 export '../widgets/home/sms_preview_formatter.dart';
 
@@ -244,6 +245,12 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
       MaterialPageRoute(builder: (_) => const CallRecordingsScreen()),
     );
     await _refreshCallRecordingState();
+  }
+
+  Future<void> _openShiftSummaryScreen() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const ShiftSummaryScreen()),
+    );
   }
 
   Future<void> _requestCallRecPermissionsFromHome() async {
@@ -908,6 +915,7 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
                         CallRecordingService.openOverlaySettings,
                     onTogglePlayRecording: _togglePlayRecording,
                     onTogglePinRecording: _togglePinRecording,
+                    onOpenShiftSummary: _openShiftSummaryScreen,
                   ),
                 ),
                 _LazyKeepAliveTab(
@@ -957,6 +965,7 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
                         builder: (_) => const BarcodeScannerScreen(),
                       ),
                     ),
+                    onOpenShiftSummary: _openShiftSummaryScreen,
                   ),
                 ),
                 _LazyKeepAliveTab(

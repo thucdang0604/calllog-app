@@ -30,6 +30,7 @@ class HomeDeliveryTab extends StatelessWidget {
     required this.onOpenOverlaySettings,
     required this.onTogglePlayRecording,
     this.onTogglePinRecording,
+    this.onOpenShiftSummary,
   });
 
   final List<CallRecordingItem> recordings;
@@ -48,6 +49,7 @@ class HomeDeliveryTab extends StatelessWidget {
   final VoidCallback onOpenOverlaySettings;
   final void Function(CallRecordingItem recording) onTogglePlayRecording;
   final Future<void> Function(CallRecordingItem recording)? onTogglePinRecording;
+  final VoidCallback? onOpenShiftSummary;
 
   CallRecordingItem? _findRecordingByPath(String filePath) {
     if (filePath.isEmpty) return null;
@@ -93,6 +95,7 @@ class HomeDeliveryTab extends StatelessWidget {
                     ),
                   ],
                 ),
+                if (onOpenShiftSummary != null) _buildShiftSummaryQuickAction(),
                 const FloatingWindowWidget(),
                 _buildCallRecordingSetupBanner(),
                 _buildLatestCallsPreview(provider, latestCalls),
@@ -107,6 +110,69 @@ class HomeDeliveryTab extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+
+  Widget _buildShiftSummaryQuickAction() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
+      child: Material(
+        color: Colors.teal.shade50,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          key: const ValueKey('delivery_shift_summary_btn'),
+          borderRadius: BorderRadius.circular(10),
+          onTap: onOpenShiftSummary,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.teal.shade200),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    color: Colors.teal.shade100,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Icon(
+                    Icons.assessment_outlined,
+                    size: 18,
+                    color: Colors.teal.shade800,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Tổng kết ca & Nộp tiền bưu cục',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.teal.shade900,
+                        ),
+                      ),
+                      Text(
+                        'Tính tiền mặt nộp trạm • Copy Zalo / CSV',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11.5, color: Colors.grey[700]),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(Icons.chevron_right, size: 20, color: Colors.teal.shade800),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 
