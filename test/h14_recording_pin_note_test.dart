@@ -457,7 +457,15 @@ void main() {
         expect(tester.takeException(), isNull);
 
         // Scroll to recording cards and open Note Editor while 280dp keyboard is open
-        await tester.drag(find.byType(CustomScrollView), const Offset(0, -280));
+        final customScroll = find.descendant(
+          of: find.byType(CustomScrollView),
+          matching: find.byType(Scrollable),
+        ).first;
+        await tester.scrollUntilVisible(
+          find.byIcon(Icons.edit_note_rounded),
+          120,
+          scrollable: customScroll,
+        );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 

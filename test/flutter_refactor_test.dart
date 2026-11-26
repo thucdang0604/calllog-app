@@ -634,8 +634,12 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         expect(
-          find.text('Kích hoạt nút Ghi âm chủ động trong cuộc gọi'),
+          find.text('Đồng bộ ghi âm có sẵn trên thiết bị'),
           findsOneWidget,
+        );
+        expect(
+          find.text('Kích hoạt nút Ghi âm chủ động trong cuộc gọi'),
+          findsNothing,
         );
 
         // Bottom player is pinned above keyboard.
@@ -648,9 +652,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         expect(
-          find
-              .text('Kích hoạt nút Ghi âm chủ động trong cuộc gọi')
-              .hitTestable(),
+          find.text('Đồng bộ ghi âm có sẵn trên thiết bị').hitTestable(),
           findsNothing,
         );
 

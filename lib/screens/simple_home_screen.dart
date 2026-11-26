@@ -66,8 +66,6 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
   final ValueNotifier<double?> _homeAudioDragMsNotifier = ValueNotifier<double?>(
     null,
   );
-  bool _hasCallRecPerms = true;
-  bool _hasOverlayPerm = true;
   bool _isRefreshingRecordingState = false;
 
   // Messaging / SMS template & license state (single source of truth, lazy-loaded on Tab 1)
@@ -191,6 +189,7 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
       _appUpdateService.resumePendingInstallation(context);
       unawaited(_checkPendingSharedBill());
       if (_smsConfigLoadStarted) {
+        unawaited(_loadSmsRoutePresets());
         unawaited(_syncLicenseFromServer());
       }
       final now = DateTime.now();
@@ -264,22 +263,14 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
     _isRefreshingRecordingState = true;
     try {
       final results = await Future.wait<dynamic>([
-        CallRecordingService.hasPermissions(),
-        CallRecordingService.hasOverlayPermission(),
         CallRecordingService.getRecordings(),
         CallRecordingService.getPlaybackState(),
       ]);
       if (!mounted) return;
-      final nextPerms = results[0] as bool;
-      final nextOverlay = results[1] as bool;
-      final nextRecordings = results[2] as List<CallRecordingItem>;
-      _updatePlaybackNotifierIfChanged(results[3] as CallPlaybackState);
-      if (nextPerms != _hasCallRecPerms ||
-          nextOverlay != _hasOverlayPerm ||
-          !_sameRecordingList(_recordings, nextRecordings)) {
+      final nextRecordings = results[0] as List<CallRecordingItem>;
+      _updatePlaybackNotifierIfChanged(results[1] as CallPlaybackState);
+      if (!_sameRecordingList(_recordings, nextRecordings)) {
         setState(() {
-          _hasCallRecPerms = nextPerms;
-          _hasOverlayPerm = nextOverlay;
           _recordings = nextRecordings;
         });
       }
@@ -308,22 +299,6 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
   Future<void> _openShiftSummaryScreen() async {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(builder: (_) => const ShiftSummaryScreen()),
-    );
-  }
-
-  Future<void> _requestCallRecPermissionsFromHome() async {
-    final granted = await CallRecordingService.requestPermissions();
-    await _refreshCallRecordingState();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          granted
-              ? 'Đã cấp quyền Micro & Điện thoại cho ghi âm cuộc gọi'
-              : 'Vui lòng cấp quyền Micro & Điện thoại trong Cài đặt ứng dụng',
-        ),
-        backgroundColor: granted ? Colors.green[700] : Colors.orange[800],
-      ),
     );
   }
 
@@ -659,6 +634,102 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
       // Keep the last verified token available during temporary network outages.
     } finally {
       _isSyncingLicense = false;
+    }
+  }
+
+  bool _sameQuickNotes(List<SmsQuickNote> a, List<SmsQuickNote> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].label != b[i].label || a[i].content != b[i].content) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool _sameRoutePresets(List<SmsRoutePreset> a, List<SmsRoutePreset> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].id != b[i].id ||
+          a[i].name != b[i].name ||
+          a[i].smsTemplate != b[i].smsTemplate ||
+          !_sameQuickNotes(a[i].quickNotes, b[i].quickNotes)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<void> _loadSmsRoutePresets() async {
+    try {
+      final results = await Future.wait<dynamic>([
+        _mainChannel
+            .invokeMethod<String>('getSmsTemplate')
+            .catchError((_) => null),
+        _mainChannel
+            .invokeMethod<List<dynamic>>('getSmsQuickNotes')
+            .catchError((_) => null),
+        _mainChannel
+            .invokeMethod<dynamic>('getSmsRoutePresets')
+            .catchError((_) => null),
+      ]);
+      if (!mounted) return;
+
+      final dynamic rawTemplate = results[0];
+      final String nextTemplate =
+          rawTemplate is String ? rawTemplate : _smsTemplateController.text;
+      final dynamic rawQuickNotes = results[1];
+      final List<SmsQuickNote> nextQuickNotes = rawQuickNotes is List
+          ? rawQuickNotes
+                .map((e) => SmsQuickNote.fromDynamic(e))
+                .where((e) => e.displayLabel.isNotEmpty)
+                .take(6)
+                .toList()
+          : _quickNotes;
+
+      List<SmsRoutePreset> nextPresets = _routePresets;
+      String nextActiveId = _activeRoutePresetId;
+      final dynamic rawPresetsPayload = results[2];
+      if (rawPresetsPayload is Map) {
+        final parsed = _parseRoutePresetsList(rawPresetsPayload['presets']);
+        if (parsed.isNotEmpty) {
+          nextPresets = parsed;
+          final candidateId =
+              (rawPresetsPayload['activeId'] ?? '').toString().trim();
+          nextActiveId = parsed.any((p) => p.id == candidateId)
+              ? candidateId
+              : parsed.first.id;
+        }
+      }
+
+      final activeChanged = nextActiveId != _activeRoutePresetId;
+      final templateChanged =
+          rawTemplate is String && nextTemplate != _smsTemplateController.text;
+      final notesChanged = !_sameQuickNotes(_quickNotes, nextQuickNotes);
+      final presetsChanged = !_sameRoutePresets(_routePresets, nextPresets);
+
+      if (!activeChanged &&
+          !templateChanged &&
+          !notesChanged &&
+          !presetsChanged) {
+        return;
+      }
+
+      setState(() {
+        _routePresets = List<SmsRoutePreset>.unmodifiable(nextPresets);
+        _activeRoutePresetId = nextActiveId;
+        if (templateChanged) {
+          _smsTemplateController.text = nextTemplate;
+        }
+        _quickNotes = List<SmsQuickNote>.unmodifiable(nextQuickNotes);
+        if (activeChanged || notesChanged) {
+          _previewSelectedNoteIndex = null;
+        }
+      });
+    } catch (_) {
+      // Ignore if channel is unavailable on resume.
     }
   }
 
@@ -1263,6 +1334,9 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
             onPressed: () {
               _loadCallLogs(force: true);
               _refreshCallRecordingState();
+              if (_smsConfigLoadStarted) {
+                unawaited(_loadSmsRoutePresets());
+              }
               AppSettingsService.load(force: true);
             },
             tooltip: 'Làm mới',
@@ -1281,8 +1355,6 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
                   shouldBuild: _visitedTabs.contains(0),
                   builder: (_) => HomeDeliveryTab(
                     recordings: _recordings,
-                    hasCallRecPerms: _hasCallRecPerms,
-                    hasOverlayPerm: _hasOverlayPerm,
                     playbackStateListenable: _playbackStateNotifier,
                     audioDragMsListenable: _homeAudioDragMsNotifier,
                     onAudioDragChanged: (v) =>
@@ -1293,10 +1365,6 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
                     onShareRecording: CallRecordingService.shareRecording,
                     onRefreshCallLogs: () => _loadCallLogs(force: true),
                     onOpenCallRecordings: _openCallRecordingsScreen,
-                    onRequestCallRecPermissions:
-                        _requestCallRecPermissionsFromHome,
-                    onOpenOverlaySettings:
-                        CallRecordingService.openOverlaySettings,
                     onTogglePlayRecording: _togglePlayRecording,
                     onTogglePinRecording: _togglePinRecording,
                     onOpenShiftSummary: _openShiftSummaryScreen,

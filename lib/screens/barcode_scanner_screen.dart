@@ -6,8 +6,52 @@ import '../models/scanned_barcode_item.dart';
 import '../services/app_settings_service.dart';
 import '../services/barcode_scanner_service.dart';
 import '../widgets/pinned_sliver_header.dart';
+import 'payment_reconciliation_screen.dart';
 
 enum _BarcodeSectionTab { today, shared, archive }
+
+class _BarcodePaymentInfo {
+  const _BarcodePaymentInfo({
+    required this.orderCode,
+    required this.status,
+    required this.amountValue,
+    required this.amountRaw,
+    required this.timestamp,
+  });
+
+  final String orderCode;
+  final String status;
+  final int amountValue;
+  final String amountRaw;
+  final int timestamp;
+
+  int get statusPriority => switch (status) {
+    'pending' => 3,
+    'received' => 2,
+    'done' => 1,
+    _ => 0,
+  };
+
+  String get formattedAmountCompact {
+    if (amountValue <= 0) {
+      final raw = amountRaw.trim();
+      if (raw.isNotEmpty && raw != '0') {
+        return (raw.endsWith('đ') || raw.endsWith('₫')) ? raw : '$rawđ';
+      }
+      return '0đ';
+    }
+    final digits = amountValue.toString();
+    final buffer = StringBuffer();
+    for (var i = 0; i < digits.length; i++) {
+      if (i > 0 && (digits.length - i) % 3 == 0) {
+        buffer.write('.');
+      }
+      buffer.write(digits[i]);
+    }
+    buffer.write('đ');
+    return buffer.toString();
+  }
+}
 
 class _PendingBarcodeDelete {
   final ScannedBarcodeItem item;
@@ -29,9 +73,14 @@ class BarcodeScannerScreen extends StatefulWidget {
   State<BarcodeScannerScreen> createState() => _BarcodeScannerScreenState();
 }
 
-class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
+class _BarcodeScannerScreenState extends State<BarcodeScannerScreen>
+    with WidgetsBindingObserver {
+  static const MethodChannel _paymentChannel = MethodChannel('call_log_manager');
+
   final TextEditingController _searchController = TextEditingController();
   List<ScannedBarcodeItem> _items = [];
+  Map<String, _BarcodePaymentInfo> _paymentByOrderCode =
+      const <String, _BarcodePaymentInfo>{};
   int _itemsVersion = 0;
   int? _cachedPartitionVersion;
   String? _cachedPartitionDateKey;
@@ -55,17 +104,106 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     AppSettingsService.load();
     _loadData();
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_refreshPaymentStatusMap());
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (_pendingDelete != null) {
       unawaited(_finalizePendingDelete(_pendingDelete!));
     }
     _searchController.dispose();
     super.dispose();
+  }
+
+  static Map<String, _BarcodePaymentInfo> _buildPaymentLookupMap(
+    List<dynamic>? rawList,
+  ) {
+    if (rawList == null || rawList.isEmpty) {
+      return const <String, _BarcodePaymentInfo>{};
+    }
+    final map = <String, _BarcodePaymentInfo>{};
+    for (final raw in rawList) {
+      if (raw is! Map) continue;
+      final channel = (raw['channel'] ?? 'sms').toString().trim().toLowerCase();
+      final smsStatus = (raw['smsStatus'] ?? '').toString().trim().toLowerCase();
+      final isTrackable =
+          channel == 'zalo' ||
+          smsStatus == 'sent' ||
+          smsStatus == 'simulated' ||
+          smsStatus.isEmpty;
+      if (!isTrackable) continue;
+
+      final code = (raw['orderCode'] ?? '').toString().trim().toUpperCase();
+      if (code.isEmpty) continue;
+
+      final status = (raw['status'] ?? 'pending').toString().trim().toLowerCase();
+      final amountRaw = (raw['amount'] ?? '').toString();
+      final sentAt = (raw['sentAt'] as num?)?.toInt() ?? 0;
+      final createdAt = (raw['createdAt'] as num?)?.toInt() ?? 0;
+      final timestamp = sentAt > 0 ? sentAt : createdAt;
+
+      final candidate = _BarcodePaymentInfo(
+        orderCode: code,
+        status: status,
+        amountValue: parsePaymentAmountVnd(amountRaw),
+        amountRaw: amountRaw,
+        timestamp: timestamp,
+      );
+      if (candidate.statusPriority <= 0) continue;
+
+      final existing = map[code];
+      if (existing == null ||
+          candidate.statusPriority > existing.statusPriority ||
+          (candidate.statusPriority == existing.statusPriority &&
+              candidate.timestamp > existing.timestamp)) {
+        map[code] = candidate;
+      }
+    }
+    return Map<String, _BarcodePaymentInfo>.unmodifiable(map);
+  }
+
+  Future<Map<String, _BarcodePaymentInfo>> _fetchPaymentLookupMap() async {
+    try {
+      final rawList = await _paymentChannel.invokeMethod<List<dynamic>>(
+        'getPaymentTrackingRecords',
+      );
+      return _buildPaymentLookupMap(rawList);
+    } catch (_) {
+      return const <String, _BarcodePaymentInfo>{};
+    }
+  }
+
+  Future<void> _refreshPaymentStatusMap() async {
+    final nextMap = await _fetchPaymentLookupMap();
+    if (!mounted) return;
+    setState(() {
+      _paymentByOrderCode = nextMap;
+    });
+  }
+
+  Future<void> _openPaymentForOrderCode(String code) async {
+    final trimmed = code.trim();
+    if (trimmed.isEmpty) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => PaymentReconciliationScreen(
+          initialSearchQuery: trimmed,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    await _refreshPaymentStatusMap();
   }
 
   ({
@@ -99,10 +237,16 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
   }
 
   Future<void> _loadData() async {
-    final list = await BarcodeScannerService.loadHistory();
+    final results = await Future.wait<dynamic>([
+      BarcodeScannerService.loadHistory(),
+      _fetchPaymentLookupMap(),
+    ]);
+    final list = results[0] as List<ScannedBarcodeItem>;
+    final paymentMap = results[1] as Map<String, _BarcodePaymentInfo>;
     if (!mounted) return;
     setState(() {
       _items = list;
+      _paymentByOrderCode = paymentMap;
       _itemsVersion++;
       _isLoading = false;
       final itemIds = list.map((e) => e.id).toSet();
@@ -185,6 +329,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
         _expandedArchiveDates.add(postPartition.archiveGroups.first.dateKey);
       }
     });
+    unawaited(_refreshPaymentStatusMap());
 
     String message;
     Color bgColor;
@@ -950,9 +1095,82 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
     );
   }
 
+  Widget _buildPaymentStatusPill(
+    ScannedBarcodeItem item,
+    _BarcodePaymentInfo info,
+  ) {
+    final (
+      Color bgColor,
+      Color borderColor,
+      Color fgColor,
+      String prefix,
+    ) = switch (info.status) {
+      'pending' => (
+        Colors.amber.shade50,
+        Colors.amber.shade400,
+        Colors.amber.shade900,
+        'Chờ CK',
+      ),
+      'received' => (
+        Colors.green.shade50,
+        Colors.green.shade400,
+        Colors.green.shade800,
+        'Đã nhận',
+      ),
+      _ => (
+        Colors.teal.shade50,
+        Colors.teal.shade400,
+        Colors.teal.shade800,
+        'Đã xong',
+      ),
+    };
+    final label = '$prefix · ${info.formattedAmountCompact}';
+
+    return Material(
+      color: bgColor,
+      borderRadius: BorderRadius.circular(5),
+      child: InkWell(
+        key: ValueKey('barcode_payment_pill_${info.orderCode}'),
+        borderRadius: BorderRadius.circular(5),
+        onTap: _isSelectionMode
+            ? null
+            : () => _openPaymentForOrderCode(item.code),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(5),
+            border: Border.all(color: borderColor, width: 0.8),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.payments_outlined, size: 11, color: fgColor),
+              const SizedBox(width: 3),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: fgColor,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 2),
+              Icon(Icons.chevron_right, size: 11, color: fgColor),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildBarcodeCard(ScannedBarcodeItem item) {
     final isQr = item.isQrCode;
     final isSelected = _selectedIds.contains(item.id);
+    final paymentInfo = _paymentByOrderCode[item.code.trim().toUpperCase()];
 
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
@@ -1016,6 +1234,8 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
                   ),
                 ),
               ),
+              if (paymentInfo != null)
+                _buildPaymentStatusPill(item, paymentInfo),
               if (_activeTab == _BarcodeSectionTab.shared ||
                   _activeTab == _BarcodeSectionTab.archive)
                 Container(

@@ -348,18 +348,14 @@ void main() {
   );
 
   testWidgets(
-    'CallRecordingsScreen hides missing-permissions warning while loading and renders Vietnamese audio labels',
+    'CallRecordingsScreen hides sync card while loading, removes live-mic UI, and renders Vietnamese audio labels',
     (tester) async {
-      final loadGate = Completer<bool>();
+      final loadGate = Completer<Map<String, dynamic>>();
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(mainChannel, (call) async {
         switch (call.method) {
           case 'getAppSettings':
             return <String, dynamic>{};
-          case 'hasCallRecordingPermissions':
-            return loadGate.future;
-          case 'hasOverlayPermission':
-            return false;
           case 'getCallRecordings':
             return <Map<String, dynamic>>[
               {
@@ -376,8 +372,6 @@ void main() {
                 'audioSource': 'voice_recognition',
               },
             ];
-          case 'getCallRecordingAudioSource':
-            return 'auto';
           case 'getCallRecordingPlaybackState':
             return <String, dynamic>{
               'status': 'playing',
@@ -385,13 +379,17 @@ void main() {
               'positionMs': 5000,
               'durationMs': 30000,
             };
-          case 'getCallRecordingDiagnostic':
-            return <String, dynamic>{};
           case 'getSystemCallRecSyncStatus':
+            return loadGate.future;
+          case 'syncSystemCallRecordings':
             return <String, dynamic>{
-              'isReady': true,
-              'hasTreePermission': true,
-              'folderLabel': 'call_rec',
+              'importedCount': 0,
+              'scannedCount': 0,
+              'status': <String, dynamic>{
+                'isReady': true,
+                'hasTreePermission': true,
+                'folderLabel': 'call_rec',
+              },
             };
           default:
             return null;
@@ -404,18 +402,28 @@ void main() {
       await tester.pump();
 
       expect(
-        find.text('Kích hoạt nút Ghi âm chủ động trong cuộc gọi'),
+        find.text('Đồng bộ ghi âm có sẵn trên thiết bị'),
         findsNothing,
       );
 
-      loadGate.complete(false);
+      loadGate.complete(<String, dynamic>{
+        'isReady': true,
+        'hasTreePermission': true,
+        'folderLabel': 'call_rec',
+      });
       await tester.pumpAndSettle();
 
       expect(
-        find.text('Kích hoạt nút Ghi âm chủ động trong cuộc gọi'),
+        find.text('Đồng bộ ghi âm có sẵn trên thiết bị'),
         findsOneWidget,
       );
-      expect(find.text('Nguồn: Tự động'), findsOneWidget);
+      expect(find.text('Đồng bộ ngay'), findsOneWidget);
+      expect(
+        find.text('Kích hoạt nút Ghi âm chủ động trong cuộc gọi'),
+        findsNothing,
+      );
+      expect(find.text('Nguồn: Tự động'), findsNothing);
+      expect(find.byTooltip('Cài đặt nguồn thu âm'), findsNothing);
       expect(
         find.textContaining(
           CallRecordingItem.audioSourceDisplayLabel('voice_recognition'),
