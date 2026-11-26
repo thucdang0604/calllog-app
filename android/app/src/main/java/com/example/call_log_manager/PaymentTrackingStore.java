@@ -460,6 +460,8 @@ final class PaymentTrackingStore {
                 toRecord.put("replyReceivedAt", replyReceivedAt);
                 if (manualZalo) {
                     toRecord.put("zaloReplyManuallyRecorded", true);
+                } else {
+                    toRecord.remove("zaloReplyManuallyRecorded");
                 }
 
                 fromRecord.put("customerReplied", false);

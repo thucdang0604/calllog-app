@@ -84,10 +84,10 @@ final class SmsReplyMatcher {
         "(?i)(?:^|[\\s|.,;])(?:nd|noi\\s*dung|loi\\s*nhan|content|remark|mo\\s*ta|ref)\\s*(?:[:|.]|\\s+(?=[A-Za-z0-9]))"
     );
     private static final Pattern FOLDED_BALANCE_PATTERN = Pattern.compile(
-        "(?i)(?:\\bso\\s*du(?:\\s*(?:kha\\s*dung|hien\\s*tai|vi|tk|tai\\s*khoan))?|\\bbalance(?:\\s*avail(?:able)?)?|\\bsdkd|\\bsd(?!\\s*tk\\b))\\s*[:=]?\\s*[+-]?\\s*\\d[\\d.,]*\\s*(?:vnd|d\\b)?"
+        "(?i)(?:\\bso\\s*du(?:\\s*(?:kha\\s*dung|hien\\s*tai|cuoi\\s*ky|vi|tk|tai\\s*khoan))?|\\bbalance(?:\\s*avail(?:able)?)?|\\bsdkd|\\bsdck|\\bsdht|\\bsd(?!\\s*tk\\b))\\s*[:=]?\\s*[+-]?\\s*\\d[\\d.,]*\\s*(?:vnd|d\\b)?"
     );
     private static final Pattern RAW_BALANCE_PATTERN = Pattern.compile(
-        "(?iu)(?:\\bs[oóòỏõọôốồổỗộ]\\s*d[uúùủũụưứừửữự](?:\\s*(?:kh[aáàảãạ]\\s*d[uúùủũụ]ng|hi[eéèẻẽẹêếềểễệ]n\\s*t[aáàảãạ]i|v[iíìỉĩị]|tk|t[aáàảãạ]i\\s*kho[aáàảãạ]n))?|\\bbalance(?:\\s*avail(?:able)?)?|\\bsdkd|\\bsd(?!\\s*tk\\b))\\s*[:=]?\\s*[+-]?\\s*\\d[\\d.,]*\\s*(?:vn[dđ]|[dđ]\\b)?"
+        "(?iu)(?:\\bs[oóòỏõọôốồổỗộ]\\s*d[uúùủũụưứừửữự](?:\\s*(?:kh[aáàảãạ]\\s*d[uúùủũụ]ng|hi[eéèẻẽẹêếềểễệ]n\\s*t[aáàảãạ]i|cu[oóòỏõọôốồổỗộ]i\\s*k[yýỳỷỹỵ]|v[iíìỉĩị]|tk|t[aáàảãạ]i\\s*kho[aáàảãạ]n))?|\\bbalance(?:\\s*avail(?:able)?)?|\\bsdkd|\\bsdck|\\bsdht|\\bsd(?!\\s*tk\\b))\\s*[:=]?\\s*[+-]?\\s*\\d[\\d.,]*\\s*(?:vn[dđ]|[dđ]\\b)?"
     );
     private static final Pattern CHECKING_ACCOUNT_PHRASE =
         Pattern.compile("(?i)\\b(?:tai\\s+khoan|tk)\\s+thanh\\s+toan\\b");
@@ -546,11 +546,37 @@ final class SmsReplyMatcher {
     }
 
     private static String extractTransactionHeader(String foldedBody) {
-        Matcher memoMatcher = MEMO_SPLIT_PATTERN.matcher(foldedBody);
+        String header = foldedBody;
+        Matcher memoMatcher = MEMO_SPLIT_PATTERN.matcher(header);
         if (memoMatcher.find()) {
-            return foldedBody.substring(0, memoMatcher.start());
+            header = header.substring(0, memoMatcher.start());
         }
-        return foldedBody;
+        // Some banks (e.g., Techcombank/ACB) append free-text customer memos right after
+        // "So du:" / "SD:" / "SDCK:" without an "ND:" label. Once a transaction signal
+        // already appeared before the balance clause, truncate at the balance start so
+        // trailing memo text (like "thanh toan don hang") cannot falsely trip debit checks.
+        Matcher balanceMatcher = FOLDED_BALANCE_PATTERN.matcher(header);
+        while (balanceMatcher.find()) {
+            String prefix = header.substring(0, balanceMatcher.start());
+            if (containsTransactionSignal(prefix)) {
+                return prefix;
+            }
+        }
+        return header;
+    }
+
+    private static boolean containsTransactionSignal(String prefix) {
+        if (prefix == null || prefix.trim().isEmpty()) return false;
+        String clean = stripPhonesDatesAndTimes(
+            FOLDED_BALANCE_PATTERN.matcher(prefix).replaceAll(" ")
+        );
+        if (CREDIT_PLUS_PATTERN.matcher(clean).find()
+            || CREDIT_VERB_PATTERN.matcher(clean).find()
+            || DEBIT_MINUS_PATTERN.matcher(clean).find()) {
+            return true;
+        }
+        String withoutCheckingPhrase = CHECKING_ACCOUNT_PHRASE.matcher(clean).replaceAll(" ");
+        return DEBIT_KEYWORD_PATTERN.matcher(withoutCheckingPhrase).find();
     }
 
     private static long extractCreditAmount(String headerClean) {
