@@ -16,6 +16,9 @@ class PaymentAccountSettingsScreen extends StatefulWidget {
 class _PaymentAccountSettingsScreenState
     extends State<PaymentAccountSettingsScreen> {
   static const MethodChannel _channel = MethodChannel('call_log_manager');
+  static const int _samplePreviewAmountVnd = 50000;
+  static const String _samplePreviewOrderCode = 'DONMAU';
+
   final _accountNumberController = TextEditingController();
   final _accountNameController = TextEditingController();
 
@@ -25,9 +28,23 @@ class _PaymentAccountSettingsScreenState
   bool _loadingBanks = false;
   bool _saving = false;
   bool _verified = false;
+  bool _useOfflineDynamicVietQr = true;
   bool _previewLoaded = false;
+  bool _loadingOfflinePreview = false;
+  Uint8List? _offlinePreviewBytes;
+  String? _offlinePreviewError;
+  int _offlinePreviewRequestId = 0;
+  Timer? _offlinePreviewDebounce;
   int _qrReloadToken = 0;
   String? _loadError;
+
+  bool get _hasValidOfflinePreviewInputs {
+    final bank = _selectedBank;
+    final account = _accountNumberController.text.trim();
+    return bank != null &&
+        bank.bin.replaceAll(RegExp(r'\D'), '').length == 6 &&
+        account.length >= 6;
+  }
 
   String get _qrUrl {
     final bank = _selectedBank;
@@ -37,10 +54,15 @@ class _PaymentAccountSettingsScreenState
     final bankId = Uri.encodeComponent(bank.bin);
     final encodedAccount = Uri.encodeComponent(account);
     final accountName = Uri.encodeQueryComponent(name);
-    // Deliberately omit amount and transfer memo so this remains a static QR.
+    // Deliberately omit amount and transfer memo so online fallback remains a static QR.
     return 'https://img.vietqr.io/image/$bankId-$encodedAccount-qr_only.png'
         '?accountName=$accountName';
   }
+
+  bool get _hasRequiredAccountInputs =>
+      _selectedBank != null &&
+      _accountNumberController.text.trim().length >= 6 &&
+      _accountNameController.text.trim().isNotEmpty;
 
   @override
   void initState() {
@@ -50,6 +72,7 @@ class _PaymentAccountSettingsScreenState
 
   @override
   void dispose() {
+    _offlinePreviewDebounce?.cancel();
     _accountNumberController.dispose();
     _accountNameController.dispose();
     super.dispose();
@@ -60,7 +83,125 @@ class _PaymentAccountSettingsScreenState
     setState(() {
       _verified = false;
       _previewLoaded = false;
+      if (_useOfflineDynamicVietQr) {
+        _offlinePreviewBytes = null;
+        _offlinePreviewError = null;
+      }
     });
+    if (_useOfflineDynamicVietQr) {
+      _scheduleOfflinePreview();
+    }
+  }
+
+  void _scheduleOfflinePreview({bool immediate = false}) {
+    _offlinePreviewDebounce?.cancel();
+    if (!_useOfflineDynamicVietQr || !_hasValidOfflinePreviewInputs) {
+      if (mounted) {
+        setState(() {
+          _loadingOfflinePreview = false;
+          _offlinePreviewBytes = null;
+          _offlinePreviewError = null;
+        });
+      }
+      return;
+    }
+    if (immediate) {
+      unawaited(_generateOfflinePreview());
+    } else {
+      _offlinePreviewDebounce = Timer(
+        const Duration(milliseconds: 180),
+        () => unawaited(_generateOfflinePreview()),
+      );
+    }
+  }
+
+  Future<void> _generateOfflinePreview() async {
+    final bank = _selectedBank;
+    final accountNumber = _accountNumberController.text.trim();
+    final accountName = _accountNameController.text.trim();
+    if (!_useOfflineDynamicVietQr ||
+        bank == null ||
+        bank.bin.replaceAll(RegExp(r'\D'), '').length != 6 ||
+        accountNumber.length < 6) {
+      return;
+    }
+
+    final requestId = ++_offlinePreviewRequestId;
+    if (mounted) {
+      setState(() {
+        _loadingOfflinePreview = true;
+        _offlinePreviewError = null;
+      });
+    }
+
+    try {
+      final dynamic raw = await _channel.invokeMethod<dynamic>(
+        'generateOfflineVietQrPreview',
+        {
+          'bankName': bank.name,
+          'bankBin': bank.bin,
+          'accountNumber': accountNumber,
+          'accountName': accountName,
+          'amountVnd': _samplePreviewAmountVnd,
+          'orderCode': _samplePreviewOrderCode,
+        },
+      );
+      if (!mounted || requestId != _offlinePreviewRequestId) return;
+
+      Uint8List? bytes;
+      if (raw is Uint8List) {
+        bytes = raw;
+      } else if (raw is String && raw.trim().isNotEmpty) {
+        bytes = _decodePreviewString(raw.trim());
+      } else if (raw is Map) {
+        final rawBase64 = raw['pngBase64']?.toString().trim() ?? '';
+        final rawBytes = raw['bytes'];
+        final rawPath = raw['filePath']?.toString().trim() ?? '';
+        if (rawBase64.isNotEmpty) {
+          bytes = base64Decode(rawBase64);
+        } else if (rawBytes is Uint8List) {
+          bytes = rawBytes;
+        } else if (rawBytes is List) {
+          bytes = Uint8List.fromList(rawBytes.cast<int>());
+        } else if (rawPath.isNotEmpty) {
+          final file = File(rawPath);
+          if (await file.exists()) {
+            bytes = await file.readAsBytes();
+          }
+        }
+      }
+
+      if (!mounted || requestId != _offlinePreviewRequestId) return;
+      if (bytes != null && bytes.isNotEmpty) {
+        setState(() {
+          _offlinePreviewBytes = bytes;
+          _loadingOfflinePreview = false;
+          _offlinePreviewError = null;
+          _previewLoaded = true;
+        });
+      } else {
+        setState(() {
+          _offlinePreviewBytes = null;
+          _loadingOfflinePreview = false;
+          _offlinePreviewError = 'Chưa tạo được xem trước VietQR offline.';
+        });
+      }
+    } catch (_) {
+      if (!mounted || requestId != _offlinePreviewRequestId) return;
+      setState(() {
+        _offlinePreviewBytes = null;
+        _loadingOfflinePreview = false;
+        _offlinePreviewError = 'Không thể tạo mã VietQR offline từ thông tin này.';
+      });
+    }
+  }
+
+  Uint8List? _decodePreviewString(String value) {
+    try {
+      return base64Decode(value);
+    } catch (_) {
+      return null;
+    }
   }
 
   String _friendlyBankLoadError(Object error) {
@@ -88,6 +229,10 @@ class _PaymentAccountSettingsScreenState
         final savedAccountNumber = saved?['accountNumber']?.toString() ?? '';
         final savedAccountName = saved?['accountName']?.toString() ?? '';
         final savedVerified = saved?['verified'] == true;
+        final savedUseOffline = saved != null &&
+                saved.containsKey('useOfflineDynamicVietQr')
+            ? saved['useOfflineDynamicVietQr'] == true
+            : true;
         final fallbackBank = savedBin.isNotEmpty
             ? _BankOption(
                 name: savedBankName.isNotEmpty
@@ -109,10 +254,14 @@ class _PaymentAccountSettingsScreenState
           _accountNumberController.text = savedAccountNumber;
           _accountNameController.text = savedAccountName;
           _verified = savedVerified;
+          _useOfflineDynamicVietQr = savedUseOffline;
           if (hasLocalData) {
             _loading = false;
           }
         });
+        if (savedUseOffline && _hasValidOfflinePreviewInputs) {
+          _scheduleOfflinePreview(immediate: true);
+        }
       } catch (_) {}
     }
 
@@ -166,6 +315,11 @@ class _PaymentAccountSettingsScreenState
         _loadingBanks = false;
         _loadError = null;
       });
+      if (_useOfflineDynamicVietQr &&
+          _offlinePreviewBytes == null &&
+          _hasValidOfflinePreviewInputs) {
+        _scheduleOfflinePreview(immediate: true);
+      }
     } catch (error) {
       client?.close(force: true);
       if (!mounted) return;
@@ -192,7 +346,28 @@ class _PaymentAccountSettingsScreenState
       _selectedBank = selected;
       _verified = false;
       _previewLoaded = false;
+      _offlinePreviewBytes = null;
+      _offlinePreviewError = null;
     });
+    if (_useOfflineDynamicVietQr) {
+      _scheduleOfflinePreview(immediate: true);
+    }
+  }
+
+  void _onToggleOfflineDynamicVietQr(bool value) {
+    setState(() {
+      _useOfflineDynamicVietQr = value;
+      if (value) {
+        _offlinePreviewBytes = null;
+        _offlinePreviewError = null;
+      } else {
+        _previewLoaded = false;
+        _qrReloadToken++;
+      }
+    });
+    if (value) {
+      _scheduleOfflinePreview(immediate: true);
+    }
   }
 
   Future<void> _save() async {
@@ -217,6 +392,7 @@ class _PaymentAccountSettingsScreenState
         'accountNumber': accountNumber,
         'accountName': accountName,
         'verified': true,
+        'useOfflineDynamicVietQr': _useOfflineDynamicVietQr,
       });
       if (!mounted) return;
       _showMessage('Đã lưu tài khoản nhận tiền cho QR Zalo.');
@@ -237,6 +413,99 @@ class _PaymentAccountSettingsScreenState
 
   void _showMessage(String message) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Widget _buildOfflineQrPreviewBox() {
+    if (!_hasValidOfflinePreviewInputs) {
+      return const Center(
+        child: Text(
+          'Nhập đủ ngân hàng và số tài khoản để tạo mã VietQR offline.',
+          textAlign: TextAlign.center,
+        ),
+      );
+    }
+    if (_loadingOfflinePreview) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final bytes = _offlinePreviewBytes;
+    if (bytes != null && bytes.isNotEmpty) {
+      return Image.memory(
+        bytes,
+        key: const ValueKey('offline_vietqr_preview_image'),
+        fit: BoxFit.contain,
+        filterQuality: FilterQuality.none,
+      );
+    }
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              _offlinePreviewError ?? 'Chưa tạo được xem trước VietQR offline.',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: () => _scheduleOfflinePreview(immediate: true),
+              icon: const Icon(Icons.refresh, size: 16),
+              label: const Text('Tạo lại QR offline'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOnlineQrPreviewBox(String qrUrl) {
+    if (qrUrl.isEmpty) {
+      return const Center(
+        child: Text('Nhập đủ thông tin để tạo QR xem trước.'),
+      );
+    }
+    return Image.network(
+      qrUrl,
+      key: ValueKey('$qrUrl#$_qrReloadToken'),
+      fit: BoxFit.contain,
+      frameBuilder: (context, child, frame, synchronous) {
+        if (frame != null && !_previewLoaded) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && !_previewLoaded) {
+              setState(() => _previewLoaded = true);
+            }
+          });
+        }
+        return frame == null
+            ? const Center(child: CircularProgressIndicator())
+            : child;
+      },
+      errorBuilder: (_, __, ___) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Không tải được ảnh QR khi mất mạng.',
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () {
+                  setState(() {
+                    _previewLoaded = false;
+                    _qrReloadToken++;
+                  });
+                },
+                icon: const Icon(Icons.refresh, size: 16),
+                label: const Text('Tải lại QR'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -331,10 +600,42 @@ class _PaymentAccountSettingsScreenState
                       ],
                     ),
                   ),
-                const Text(
-                  'QR dùng khi chia sẻ qua Zalo. Mã chỉ có ngân hàng và số tài khoản; khách tự nhập số tiền trong ứng dụng ngân hàng.',
+                Text(
+                  _useOfflineDynamicVietQr
+                      ? 'Tạo mã VietQR động trực tiếp trên máy (chuẩn NAPAS EMVCo) gắn sẵn số tiền & mã đơn khi gửi Zalo — chạy 100% offline trong hầm, thang máy.'
+                      : 'QR dùng khi chia sẻ qua Zalo. Mã tĩnh chỉ có ngân hàng và số tài khoản; khách tự nhập số tiền trong ứng dụng ngân hàng.',
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 12),
+                Card(
+                  margin: EdgeInsets.zero,
+                  color: Colors.teal.shade50,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    side: BorderSide(color: Colors.teal.shade200),
+                  ),
+                  child: SwitchListTile(
+                    key: const ValueKey('offline_dynamic_vietqr_switch'),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
+                    ),
+                    value: _useOfflineDynamicVietQr,
+                    onChanged: _onToggleOfflineDynamicVietQr,
+                    title: const Text(
+                      'Sinh mã VietQR Động Offline (gắn sẵn tiền + mã đơn)',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    subtitle: const Text(
+                      'Tạo mã ngay trên thiết bị (<50ms), không cần mạng di động khi giao ở hầm xe, chung cư, thang máy.',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
                 OutlinedButton.icon(
                   onPressed: _loadingBanks ? null : _chooseBank,
                   icon: const Icon(Icons.account_balance_outlined),
@@ -378,69 +679,19 @@ class _PaymentAccountSettingsScreenState
                     padding: const EdgeInsets.all(16),
                     child: Column(
                       children: [
-                        const Text(
-                          'Xem trước QR tĩnh',
-                          style: TextStyle(fontWeight: FontWeight.w600),
+                        Text(
+                          _useOfflineDynamicVietQr
+                              ? 'Xem trước VietQR Động Offline'
+                              : 'Xem trước QR tĩnh',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
                         ),
                         const SizedBox(height: 8),
                         SizedBox(
                           width: 240,
                           height: 240,
-                          child: qrUrl.isEmpty
-                              ? const Center(
-                                  child: Text('Nhập đủ thông tin để tạo QR xem trước.'),
-                                )
-                              : Image.network(
-                                  qrUrl,
-                                  key: ValueKey('$qrUrl#$_qrReloadToken'),
-                                  fit: BoxFit.contain,
-                                  frameBuilder:
-                                      (context, child, frame, synchronous) {
-                                        if (frame != null && !_previewLoaded) {
-                                          WidgetsBinding.instance
-                                              .addPostFrameCallback((_) {
-                                                if (mounted && !_previewLoaded) {
-                                                  setState(() =>
-                                                      _previewLoaded = true);
-                                                }
-                                              });
-                                        }
-                                        return frame == null
-                                            ? const Center(
-                                                child:
-                                                    CircularProgressIndicator(),
-                                              )
-                                            : child;
-                                      },
-                                  errorBuilder: (_, __, ___) => Center(
-                                    child: Padding(
-                                      padding: const EdgeInsets.all(12),
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          const Text(
-                                            'Không tải được ảnh QR khi mất mạng.',
-                                            textAlign: TextAlign.center,
-                                          ),
-                                          const SizedBox(height: 8),
-                                          OutlinedButton.icon(
-                                            onPressed: () {
-                                              setState(() {
-                                                _previewLoaded = false;
-                                                _qrReloadToken++;
-                                              });
-                                            },
-                                            icon: const Icon(
-                                              Icons.refresh,
-                                              size: 16,
-                                            ),
-                                            label: const Text('Tải lại QR'),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
+                          child: _useOfflineDynamicVietQr
+                              ? _buildOfflineQrPreviewBox()
+                              : _buildOnlineQrPreviewBox(qrUrl),
                         ),
                         const SizedBox(height: 8),
                         Text(
@@ -450,8 +701,17 @@ class _PaymentAccountSettingsScreenState
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          'Số tiền: không có sẵn',
-                          style: TextStyle(color: Colors.green.shade800),
+                          _useOfflineDynamicVietQr
+                              ? 'Mẫu động 50.000 đ · DONMAU (100% offline, không cần mạng)'
+                              : 'Số tiền: không có sẵn',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: _useOfflineDynamicVietQr
+                                ? Colors.teal.shade800
+                                : Colors.green.shade800,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
                       ],
                     ),
@@ -465,7 +725,7 @@ class _PaymentAccountSettingsScreenState
                   value: _verified,
                   contentPadding: EdgeInsets.zero,
                   controlAffinity: ListTileControlAffinity.leading,
-                  onChanged: qrUrl.isEmpty || !_previewLoaded
+                  onChanged: !_hasRequiredAccountInputs || !_previewLoaded
                       ? null
                       : (value) => setState(() => _verified = value ?? false),
                   title: const Text('Tôi đã quét thử và xác nhận đúng tài khoản của mình.'),

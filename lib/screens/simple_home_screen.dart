@@ -15,6 +15,7 @@ import '../services/call_recording_service.dart';
 import '../services/license_api_service.dart';
 import '../services/timemark_service.dart';
 import '../widgets/app_settings_tab.dart';
+import '../widgets/bill_verify_sheet.dart';
 import '../widgets/home/home_delivery_tab.dart';
 import '../widgets/home/home_donate_dialog.dart';
 import '../widgets/home/home_license_sheet.dart';
@@ -84,6 +85,7 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
   bool _smsConfigLoadStarted = false;
   bool _isSyncingLicense = false;
   int _lastLicenseSyncAttemptAt = 0;
+  bool _checkingSharedBill = false;
 
   String _lastSyncKey(String deviceId) => 'sms_license_last_sync_$deviceId';
   String _pendingOrderKey(String deviceId) =>
@@ -105,6 +107,7 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
       _loadCallLogs(force: false);
       _refreshCallRecordingState();
       _checkForAppUpdate();
+      unawaited(_checkPendingSharedBill());
     });
   }
 
@@ -126,6 +129,57 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
       try {
         await TimeMarkService.openQuickCamera();
       } catch (_) {}
+    } else if (call.method == 'sharedBillImageReady') {
+      unawaited(_checkPendingSharedBill());
+    }
+  }
+
+  Future<void> _checkPendingSharedBill() async {
+    if (_checkingSharedBill || !mounted) return;
+    _checkingSharedBill = true;
+    try {
+      final pendingPath = await _mainChannel.invokeMethod<String>(
+        'consumePendingSharedBill',
+      );
+      if (!mounted || pendingPath == null || pendingPath.trim().isEmpty) {
+        return;
+      }
+      final raw = await _mainChannel.invokeMapMethod<dynamic, dynamic>(
+        'verifySharedBillFile',
+        {'filePath': pendingPath.trim()},
+      );
+      if (!mounted || raw == null) return;
+      final confirmed = await showBillVerifySheet(
+        context,
+        result: BillVerificationResult.fromMap(raw),
+        channel: _mainChannel,
+      );
+      if (confirmed == true && mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: const Text(
+                '✅ Đã khớp ảnh bill chuyển khoản & chuyển đơn sang Đã nhận!',
+              ),
+              backgroundColor: Colors.green.shade700,
+            ),
+          );
+      }
+    } on MissingPluginException {
+      // Ignore in test environments where bill verification channels are unmocked.
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('Không kiểm tra được ảnh bill chia sẻ: $error'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+    } finally {
+      _checkingSharedBill = false;
     }
   }
 
@@ -135,6 +189,7 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
       _refreshDefaultSmsStatus();
       _refreshCallRecordingState();
       _appUpdateService.resumePendingInstallation(context);
+      unawaited(_checkPendingSharedBill());
       if (_smsConfigLoadStarted) {
         unawaited(_syncLicenseFromServer());
       }
