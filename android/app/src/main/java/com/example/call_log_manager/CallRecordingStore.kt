@@ -188,7 +188,7 @@ internal object CallRecordingStore {
                 if (!SUPPORTED_AUDIO_EXTS.contains(ext)) continue
                 if (!keptPaths.contains(f.absolutePath)) {
                     val age = now - f.lastModified()
-                    val isStaleRaw = f.name.startsWith("raw_") && !CallRecorderService.isRunning && age > staleRawGraceMs
+                    val isStaleRaw = f.name.startsWith("raw_") && age > staleRawGraceMs
                     if (isStaleRaw || age > orphanGraceMs) {
                         try {
                             f.delete()

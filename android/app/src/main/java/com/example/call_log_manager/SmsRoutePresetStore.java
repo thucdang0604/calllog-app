@@ -51,6 +51,52 @@ final class SmsRoutePresetStore {
 
     private SmsRoutePresetStore() {}
 
+    static final class PresetEntry {
+        final String id;
+        final String name;
+        final String smsTemplate;
+
+        PresetEntry(String id, String name, String smsTemplate) {
+            this.id = id != null ? id : "";
+            this.name = name != null ? name : "";
+            this.smsTemplate = smsTemplate != null ? smsTemplate : "";
+        }
+    }
+
+    static final class PresetSnapshot {
+        final String activeId;
+        final List<PresetEntry> presets;
+
+        PresetSnapshot(String activeId, List<PresetEntry> presets) {
+            this.activeId = activeId != null ? activeId : PRESET_ID_DEFAULT;
+            this.presets = presets != null ? presets : new ArrayList<>();
+        }
+    }
+
+    static PresetSnapshot getSnapshot(Context context) {
+        if (context == null) {
+            return new PresetSnapshot(PRESET_ID_DEFAULT, new ArrayList<>());
+        }
+        synchronized (LOCK) {
+            SharedPreferences prefs = getPrefs(context);
+            LoadedPresets loaded = loadOrSynthesize(prefs);
+            List<PresetEntry> entries = new ArrayList<>(loaded.presets.length());
+            for (int i = 0; i < loaded.presets.length(); i++) {
+                JSONObject obj = loaded.presets.optJSONObject(i);
+                if (obj == null) continue;
+                String id = obj.optString("id", "").trim();
+                String name = obj.optString("name", "").trim();
+                if (id.isEmpty() || name.isEmpty()) continue;
+                entries.add(new PresetEntry(id, name, obj.optString("smsTemplate", "")));
+            }
+            return new PresetSnapshot(loaded.activeId, entries);
+        }
+    }
+
+    static boolean switchActivePreset(Context context, String presetId) {
+        return switchPresetInternal(context, presetId, false) != null;
+    }
+
     static Map<String, Object> getPresetsPayload(Context context) {
         synchronized (LOCK) {
             SharedPreferences prefs = getPrefs(context);
@@ -96,6 +142,14 @@ final class SmsRoutePresetStore {
     }
 
     static Map<String, Object> switchPreset(Context context, String presetId) {
+        return switchPresetInternal(context, presetId, true);
+    }
+
+    private static Map<String, Object> switchPresetInternal(
+        Context context,
+        String presetId,
+        boolean syncCommit
+    ) {
         if (context == null || presetId == null || presetId.trim().isEmpty()) {
             return null;
         }
@@ -119,12 +173,16 @@ final class SmsRoutePresetStore {
 
             JSONArray targetNotes = sanitizeQuickNotesJsonArray(target.optJSONArray("quickNotes"));
 
-            prefs.edit()
+            SharedPreferences.Editor editor = prefs.edit()
                 .putString(KEY_SMS_ROUTE_PRESETS, loaded.presets.toString())
                 .putString(KEY_SMS_ACTIVE_PRESET_ID, targetId)
                 .putString(KEY_SMS_TEMPLATE, effectiveTemplate)
-                .putString(KEY_SMS_QUICK_NOTES, targetNotes.toString())
-                .commit();
+                .putString(KEY_SMS_QUICK_NOTES, targetNotes.toString());
+            if (syncCommit) {
+                editor.commit();
+            } else {
+                editor.apply();
+            }
 
             Map<String, Object> payload = buildPayload(targetId, loaded.presets);
             payload.put("smsTemplate", effectiveTemplate);

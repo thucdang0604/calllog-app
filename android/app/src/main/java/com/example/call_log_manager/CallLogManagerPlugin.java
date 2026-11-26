@@ -482,7 +482,14 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                 result.success(CallRecordingStore.INSTANCE.getAudioSourcePref(context));
                 break;
             case "setCallRecordingAudioSource":
-                setCallRecordingAudioSource(call, result);
+                result.success(false);
+                break;
+            case "getCallRecordingStatus":
+                getCallRecordingStatus(result);
+                break;
+            case "setAutoCallRecordingEnabled":
+            case "startManualCallRecording":
+                result.success(false);
                 break;
             case "playCallRecording":
                 playCallRecording(call, result);
@@ -2510,10 +2517,6 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
 
     private boolean hasCallRecordingPermissionsInternal() {
         if (context == null) return false;
-        boolean hasAudio = androidx.core.content.ContextCompat.checkSelfPermission(
-                context,
-                android.Manifest.permission.RECORD_AUDIO
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED;
         boolean hasPhone = androidx.core.content.ContextCompat.checkSelfPermission(
                 context,
                 android.Manifest.permission.READ_PHONE_STATE
@@ -2522,7 +2525,7 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                 context,
                 android.Manifest.permission.READ_CALL_LOG
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED;
-        return hasAudio && hasPhone && hasCallLog;
+        return hasPhone && hasCallLog;
     }
 
     private void hasCallRecordingPermissions(Result result) {
@@ -2536,11 +2539,6 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
         }
         java.util.List<String> missing = new java.util.ArrayList<>();
         if (androidx.core.content.ContextCompat.checkSelfPermission(
-                context, android.Manifest.permission.RECORD_AUDIO)
-                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            missing.add(android.Manifest.permission.RECORD_AUDIO);
-        }
-        if (androidx.core.content.ContextCompat.checkSelfPermission(
                 context, android.Manifest.permission.READ_PHONE_STATE)
                 != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             missing.add(android.Manifest.permission.READ_PHONE_STATE);
@@ -2549,12 +2547,6 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                 context, android.Manifest.permission.READ_CALL_LOG)
                 != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             missing.add(android.Manifest.permission.READ_CALL_LOG);
-        }
-        if (android.os.Build.VERSION.SDK_INT >= 33 &&
-                androidx.core.content.ContextCompat.checkSelfPermission(
-                        context, android.Manifest.permission.POST_NOTIFICATIONS)
-                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            missing.add(android.Manifest.permission.POST_NOTIFICATIONS);
         }
 
         if (missing.isEmpty()) {
@@ -2849,17 +2841,12 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
             || lower.endsWith(".flac");
     }
 
-    private void setCallRecordingAudioSource(MethodCall call, Result result) {
-        if (context == null) {
-            result.success(false);
-            return;
-        }
-        String source = call.argument("source");
-        if (source == null || source.trim().isEmpty()) {
-            source = "auto";
-        }
-        CallRecordingStore.INSTANCE.setAudioSourcePref(context, source.trim());
-        result.success(true);
+    private void getCallRecordingStatus(Result result) {
+        Map<String, Object> status = new HashMap<>(4);
+        status.put("isRecording", false);
+        status.put("autoRecordEnabled", false);
+        status.put("mode", "system_sync");
+        result.success(status);
     }
 
     private void playCallRecording(MethodCall call, Result result) {

@@ -172,6 +172,22 @@
             android:textSize="11sp"
             android:visibility="gone" />
 
+        <!-- Dòng chọn nhanh bộ mẫu theo tuyến (1 chạm) -->
+        <HorizontalScrollView
+            android:id="@+id/sms_route_presets_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:scrollbars="none"
+            android:overScrollMode="ifContentScrolls"
+            android:layout_marginBottom="4dp">
+
+            <LinearLayout
+                android:id="@+id/sms_route_presets_container"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+
         <!-- Dòng nút chọn mẫu ghi chú nhanh (tối đa 6 nút) -->
         <HorizontalScrollView
             android:id="@+id/sms_quick_notes_scroll"
