@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../widgets/full_backup_dialogs.dart';
 import '../widgets/pinned_sliver_header.dart';
 import '../widgets/tab_guide_banner.dart';
 import 'payment_account_settings_screen.dart';
@@ -119,9 +120,14 @@ void _evictCachedReceiptImage(String path, {int? cacheWidth}) {
 }
 
 class PaymentReconciliationScreen extends StatefulWidget {
-  const PaymentReconciliationScreen({super.key, this.embedded = false});
+  const PaymentReconciliationScreen({
+    super.key,
+    this.embedded = false,
+    this.onBackupRestored,
+  });
 
   final bool embedded;
+  final VoidCallback? onBackupRestored;
 
   @override
   State<PaymentReconciliationScreen> createState() =>
@@ -838,43 +844,19 @@ class _PaymentReconciliationScreenState
 
   Future<void> _handleBackup(bool importing) async {
     if (_backupBusy) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(importing ? 'Khôi phục lịch sử đối soát?' : 'Xuất bản sao đối soát?'),
-        content: Text(importing
-            ? 'Chỉ thêm các khoản chưa có trong app; không ghi đè dữ liệu hiện tại. Chọn bản sao do app này tạo.'
-            : 'Bản sao chứa số điện thoại, nội dung và ảnh đối soát, không được mã hóa. Hãy lưu ở nơi riêng tư.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('Hủy')),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(importing ? 'Chọn bản sao' : 'Chọn nơi lưu'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
     setState(() => _backupBusy = true);
     try {
-      final summary = await _channel.invokeMapMethod<String, dynamic>(
-        importing ? 'importPaymentBackup' : 'exportPaymentBackup',
-      );
-      if (summary == null) return;
-      if (importing) await _loadRecords(showLoading: false);
-      if (!mounted) return;
-      final count = summary['records'] as int? ?? 0;
-      final extra = importing
-          ? ' · bỏ qua ${summary['skipped'] ?? 0} khoản đã có'
-          : ' · ${summary['images'] ?? 0} ảnh${(summary['missingImages'] as int? ?? 0) > 0 ? ' · thiếu ${summary['missingImages']} ảnh cũ' : ''}';
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(importing ? 'Đã khôi phục $count khoản$extra.' : 'Đã sao lưu $count khoản$extra.'),
-      ));
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(importing ? 'Không khôi phục được: $error' : 'Không sao lưu được: $error'),
-      ));
+      if (importing) {
+        await FullBackupService.runImportFlow(
+          context,
+          onRestored: () async {
+            await _loadRecords(showLoading: false);
+            widget.onBackupRestored?.call();
+          },
+        );
+      } else {
+        await FullBackupService.runExportFlow(context);
+      }
     } finally {
       if (mounted) setState(() => _backupBusy = false);
     }
@@ -963,7 +945,7 @@ class _PaymentReconciliationScreenState
             value: 'bank_sms_match',
             child: Text('Gợi ý SMS Banking'),
           ),
-          PopupMenuItem(value: 'export', child: Text('Xuất bản sao đối soát')),
+          PopupMenuItem(value: 'export', child: Text('Sao lưu & Chuyển máy')),
           PopupMenuItem(value: 'import', child: Text('Khôi phục từ bản sao')),
         ],
       ),
