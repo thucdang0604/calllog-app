@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../models/call_recording_item.dart';
 import '../services/call_recording_service.dart';
+import '../widgets/bank_notification_settings_sheet.dart';
 import '../widgets/bill_verify_sheet.dart';
 import '../widgets/full_backup_dialogs.dart';
 import '../widgets/pinned_sliver_header.dart';
@@ -693,15 +694,28 @@ class _PaymentReconciliationScreenState
       if (!mounted) return;
       if (dismissed == true) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Đã bỏ qua gợi ý SMS ngân hàng.')),
+          SnackBar(
+            content: Text(
+              record.isNotificationBankMatch
+                  ? 'Đã bỏ qua gợi ý thông báo ngân hàng.'
+                  : 'Đã bỏ qua gợi ý SMS ngân hàng.',
+            ),
+          ),
         );
       }
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Không bỏ qua được gợi ý SMS: $error')),
+        SnackBar(content: Text('Không bỏ qua được gợi ý ngân hàng: $error')),
       );
     }
+  }
+
+  Future<void> _openBankNotificationSettings() async {
+    await showBankNotificationSettingsSheet(
+      context,
+      channel: _channel,
+    );
   }
 
   Future<void> _openBankSmsMatchSettings() async {
@@ -978,6 +992,8 @@ class _PaymentReconciliationScreenState
       IconButton(
         key: const ValueKey('verify_bill_image_button'),
         visualDensity: VisualDensity.compact,
+        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+        padding: EdgeInsets.zero,
         onPressed: _billVerifyBusy ? null : _pickAndVerifyBillImage,
         tooltip: 'Kiểm tra ảnh Bill',
         icon: _billVerifyBusy
@@ -992,14 +1008,27 @@ class _PaymentReconciliationScreenState
               ),
       ),
       IconButton(
+        key: const ValueKey('bank_notification_settings_button'),
+        visualDensity: VisualDensity.compact,
+        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+        padding: EdgeInsets.zero,
+        onPressed: _openBankNotificationSettings,
+        tooltip: 'Bắt thông báo Ngân hàng',
+        icon: const Icon(Icons.notifications_active_outlined),
+      ),
+      IconButton(
         key: const ValueKey('bank_sms_settings_button'),
         visualDensity: VisualDensity.compact,
+        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+        padding: EdgeInsets.zero,
         onPressed: _openBankSmsMatchSettings,
         tooltip: 'Gợi ý SMS Banking',
         icon: const Icon(Icons.mark_email_read_outlined),
       ),
       IconButton(
         visualDensity: VisualDensity.compact,
+        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+        padding: EdgeInsets.zero,
         onPressed: () => Navigator.of(context).push<bool>(
           MaterialPageRoute<bool>(
             builder: (_) => const PaymentAccountSettingsScreen(),
@@ -1010,17 +1039,23 @@ class _PaymentReconciliationScreenState
       ),
       IconButton(
         visualDensity: VisualDensity.compact,
+        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+        padding: EdgeInsets.zero,
         onPressed: _loadRecords,
         tooltip: 'Làm mới',
         icon: const Icon(Icons.refresh),
       ),
       PopupMenuButton<String>(
         enabled: !_backupBusy,
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
         tooltip: 'Tùy chọn mở rộng',
         icon: const Icon(Icons.more_vert),
         onSelected: (action) {
           if (action == 'verify_bill') {
             _pickAndVerifyBillImage();
+          } else if (action == 'bank_notif_match') {
+            _openBankNotificationSettings();
           } else if (action == 'bank_sms_match') {
             _openBankSmsMatchSettings();
           } else if (action == 'export') {
@@ -1033,6 +1068,10 @@ class _PaymentReconciliationScreenState
           PopupMenuItem(
             value: 'verify_bill',
             child: Text('Kiểm tra ảnh Bill'),
+          ),
+          PopupMenuItem(
+            value: 'bank_notif_match',
+            child: Text('Bắt thông báo Ngân hàng'),
           ),
           PopupMenuItem(
             value: 'bank_sms_match',
@@ -2125,6 +2164,9 @@ class _PaymentRecord {
     required this.bankMatchSnippet,
     required this.bankMatchAt,
     required this.bankMatchAmbiguous,
+    this.bankMatchSource = '',
+    this.bankMatchReason = '',
+    this.bankMatchAccountMatched = false,
   });
 
   final String id;
@@ -2164,6 +2206,12 @@ class _PaymentRecord {
   final String bankMatchSnippet;
   final int bankMatchAt;
   final bool bankMatchAmbiguous;
+  final String bankMatchSource;
+  final String bankMatchReason;
+  final bool bankMatchAccountMatched;
+
+  bool get isNotificationBankMatch =>
+      bankMatchSource.trim().toLowerCase() == 'notification';
 
   String get formattedBankMatchAmount {
     final parsed = parsePaymentAmountVnd(bankMatchAmount);
@@ -2213,6 +2261,11 @@ class _PaymentRecord {
       bankMatchSnippet: map['bankMatchSnippet']?.toString() ?? '',
       bankMatchAt: (map['bankMatchAt'] as num?)?.toInt() ?? 0,
       bankMatchAmbiguous: map['bankMatchAmbiguous'] == true,
+      bankMatchSource: map['bankMatchSource']?.toString().trim() ?? '',
+      bankMatchReason: map['bankMatchReason']?.toString().trim() ?? '',
+      bankMatchAccountMatched:
+          map['bankMatchAccountMatched'] == true ||
+          map['bankMatchAccountMatched'] == 1,
     );
   }
 }
@@ -2483,6 +2536,7 @@ class _PaymentRecordDetailsScreenState
 
   Future<void> _dismissBankSuggestion() async {
     if (_isHandlingBankAction) return;
+    final wasNotification = _record.isNotificationBankMatch;
     setState(() => _isHandlingBankAction = true);
     try {
       await widget.channel.invokeMethod<bool>('dismissPaymentBankSuggestion', {
@@ -2491,12 +2545,18 @@ class _PaymentRecordDetailsScreenState
       await _refreshRecord();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Đã bỏ qua gợi ý SMS ngân hàng.')),
+        SnackBar(
+          content: Text(
+            wasNotification
+                ? 'Đã bỏ qua gợi ý thông báo ngân hàng.'
+                : 'Đã bỏ qua gợi ý SMS ngân hàng.',
+          ),
+        ),
       );
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Không bỏ qua được gợi ý SMS: $error')),
+        SnackBar(content: Text('Không bỏ qua được gợi ý ngân hàng: $error')),
       );
     } finally {
       if (mounted) setState(() => _isHandlingBankAction = false);
@@ -3406,6 +3466,29 @@ class _BankSuggestionBanner extends StatelessWidget {
   final VoidCallback onDismiss;
   final bool busy;
 
+  Widget _buildFactorBadge(String label, {bool emphasized = false}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: emphasized ? Colors.teal.shade100 : Colors.green.shade100,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: emphasized ? Colors.teal.shade300 : Colors.green.shade300,
+        ),
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w600,
+          color: emphasized ? Colors.teal.shade900 : Colors.green.shade900,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final senderLabel = record.bankMatchSender.trim().isEmpty
@@ -3413,6 +3496,11 @@ class _BankSuggestionBanner extends StatelessWidget {
         : record.bankMatchSender.trim();
     final amountLabel = record.formattedBankMatchAmount;
     final snippet = record.bankMatchSnippet.trim();
+    final isNotification = record.isNotificationBankMatch;
+    final bannerTitle = isNotification
+        ? 'Thông báo $senderLabel: +$amountLabel khớp đơn'
+        : 'Gợi ý SMS $senderLabel: +$amountLabel khớp đơn';
+    final reason = record.bankMatchReason.trim();
 
     return Container(
       key: ValueKey('bank_suggestion_banner_${record.id}'),
@@ -3433,7 +3521,9 @@ class _BankSuggestionBanner extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(top: 1),
                 child: Icon(
-                  Icons.mark_email_read_outlined,
+                  isNotification
+                      ? Icons.notifications_active_outlined
+                      : Icons.mark_email_read_outlined,
                   size: 18,
                   color: Colors.green.shade800,
                 ),
@@ -3441,7 +3531,7 @@ class _BankSuggestionBanner extends StatelessWidget {
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'Gợi ý SMS $senderLabel: +$amountLabel khớp đơn',
+                  bannerTitle,
                   style: TextStyle(
                     fontSize: compact ? 12.5 : 13.5,
                     fontWeight: FontWeight.w700,
@@ -3449,6 +3539,20 @@ class _BankSuggestionBanner extends StatelessWidget {
                   ),
                 ),
               ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Wrap(
+            spacing: 5,
+            runSpacing: 4,
+            children: [
+              _buildFactorBadge('✓ Số tiền'),
+              if (reason == 'amount_and_order_code')
+                _buildFactorBadge('✓ Mã đơn / Nội dung', emphasized: true),
+              if (reason == 'amount_and_phone')
+                _buildFactorBadge('✓ SĐT trong nội dung', emphasized: true),
+              if (record.bankMatchAccountMatched)
+                _buildFactorBadge('✓ Khớp STK', emphasized: true),
             ],
           ),
           if (record.bankMatchAmbiguous) ...[
