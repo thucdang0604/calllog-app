@@ -72,7 +72,10 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
   // Messaging / SMS template & license state (single source of truth, lazy-loaded on Tab 1)
   final TextEditingController _smsTemplateController = TextEditingController();
   List<SmsQuickNote> _quickNotes = const [];
+  List<SmsRoutePreset> _routePresets = const [];
+  String _activeRoutePresetId = SmsRoutePreset.defaultPresetId;
   int? _previewSelectedNoteIndex;
+  int _carrierProfileReloadToken = 0;
   bool _hasSmsPermission = false;
   bool _hasIncomingSmsPermission = false;
   bool _isAutoFakeSmsIntent = false;
@@ -494,10 +497,35 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
 
       final licenseInfo = await _readLicenseDetails(_mainChannel);
 
+      List<SmsRoutePreset> routePresets = SmsRoutePreset.buildStarterPresets(
+        currentTemplate: template,
+        currentQuickNotes: quickNotes,
+      );
+      String activePresetId = SmsRoutePreset.defaultPresetId;
+      try {
+        final dynamic rawPresetsPayload = await _mainChannel
+            .invokeMethod<dynamic>('getSmsRoutePresets');
+        if (rawPresetsPayload is Map) {
+          final parsed = _parseRoutePresetsList(rawPresetsPayload['presets']);
+          if (parsed.isNotEmpty) {
+            routePresets = parsed;
+            final candidateId =
+                (rawPresetsPayload['activeId'] ?? '').toString().trim();
+            activePresetId = parsed.any((p) => p.id == candidateId)
+                ? candidateId
+                : parsed.first.id;
+          }
+        }
+      } catch (_) {
+        // Keep synthesized starter presets when platform handler is unavailable.
+      }
+
       if (mounted) {
         setState(() {
           _smsTemplateController.text = template;
           _quickNotes = List<SmsQuickNote>.unmodifiable(quickNotes);
+          _routePresets = List<SmsRoutePreset>.unmodifiable(routePresets);
+          _activeRoutePresetId = activePresetId;
           _hasSmsPermission = hasPerm;
           _hasIncomingSmsPermission = hasIncomingPerm;
           _isAutoFakeSmsIntent = autoFakeIntent;
@@ -579,14 +607,312 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
     }
   }
 
+  List<SmsRoutePreset> _parseRoutePresetsList(dynamic rawList) {
+    if (rawList is! List) return const [];
+    final parsed = <SmsRoutePreset>[];
+    final seenIds = <String>{};
+    for (final item in rawList) {
+      if (parsed.length >= SmsRoutePreset.maxPresets) break;
+      final preset = SmsRoutePreset.fromDynamic(item);
+      if (preset != null && seenIds.add(preset.id)) {
+        parsed.add(preset);
+      }
+    }
+    return parsed;
+  }
+
+  List<SmsRoutePreset> _syncLocalActivePreset(
+    String template,
+    List<SmsQuickNote> quickNotes,
+  ) {
+    if (_routePresets.isEmpty) return _routePresets;
+    return List<SmsRoutePreset>.unmodifiable(
+      _routePresets.map(
+        (preset) => preset.id == _activeRoutePresetId
+            ? preset.copyWith(
+                smsTemplate: template,
+                quickNotes: List<SmsQuickNote>.unmodifiable(quickNotes),
+              )
+            : preset,
+      ),
+    );
+  }
+
+  Future<void> _switchSmsRoutePreset(String presetId) async {
+    if (presetId.trim().isEmpty || presetId == _activeRoutePresetId) return;
+    try {
+      final dynamic raw = await _mainChannel.invokeMethod<dynamic>(
+        'switchSmsRoutePreset',
+        {'presetId': presetId},
+      );
+      if (!mounted) return;
+
+      if (raw is Map) {
+        final nextPresets = _parseRoutePresetsList(raw['presets']);
+        final resolvedPresets =
+            nextPresets.isNotEmpty ? nextPresets : _routePresets;
+        final nextActiveId =
+            (raw['activeId'] ?? presetId).toString().trim();
+        final nextTemplate =
+            (raw['smsTemplate'] ?? _smsTemplateController.text).toString();
+        final rawNotes = raw['quickNotes'];
+        final nextNotes = rawNotes is List
+            ? rawNotes
+                  .map((e) => SmsQuickNote.fromDynamic(e))
+                  .where((e) => e.displayLabel.isNotEmpty)
+                  .take(6)
+                  .toList()
+            : _quickNotes;
+        setState(() {
+          _routePresets = List<SmsRoutePreset>.unmodifiable(resolvedPresets);
+          _activeRoutePresetId = nextActiveId;
+          _smsTemplateController.text = nextTemplate;
+          _quickNotes = List<SmsQuickNote>.unmodifiable(nextNotes);
+          _previewSelectedNoteIndex = null;
+        });
+      } else {
+        // Fallback for mock channels that do not implement switchSmsRoutePreset.
+        final target = _routePresets.where((p) => p.id == presetId).firstOrNull;
+        if (target == null) return;
+        final currentTemplate = _smsTemplateController.text;
+        final effectiveTemplate =
+            target.smsTemplate.trim().isNotEmpty ||
+                currentTemplate.trim().isEmpty
+            ? target.smsTemplate
+            : currentTemplate;
+        setState(() {
+          _activeRoutePresetId = target.id;
+          _smsTemplateController.text = effectiveTemplate;
+          _quickNotes = List<SmsQuickNote>.unmodifiable(target.quickNotes);
+          _previewSelectedNoteIndex = null;
+        });
+      }
+
+      final activePreset = _routePresets
+          .where((p) => p.id == _activeRoutePresetId)
+          .firstOrNull;
+      if (mounted && activePreset != null) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text('Đã chuyển sang bộ mẫu "${activePreset.name}"'),
+              backgroundColor: Colors.green[700],
+              duration: const Duration(seconds: 2),
+            ),
+          );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Không chuyển được bộ mẫu tuyến: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  Future<void> _createSmsRoutePreset() async {
+    if (_routePresets.length >= SmsRoutePreset.maxPresets) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Tối đa 5 bộ mẫu theo tuyến.'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      }
+      return;
+    }
+    final created = await showCreateRoutePresetDialog(context);
+    if (created == null || !mounted) return;
+
+    final newId = 'custom_${DateTime.now().millisecondsSinceEpoch}';
+    final copiedNotes = created.copyCurrentQuickNotes
+        ? _quickNotes
+              .map((n) => SmsQuickNote(label: n.label, content: n.content))
+              .toList()
+        : <SmsQuickNote>[];
+    final newPreset = SmsRoutePreset(
+      id: newId,
+      name: created.name,
+      smsTemplate: created.smsTemplate,
+      quickNotes: List<SmsQuickNote>.unmodifiable(copiedNotes),
+    );
+    final nextPresets = List<SmsRoutePreset>.unmodifiable([
+      ..._routePresets,
+      newPreset,
+    ]);
+
+    try {
+      final saved = await _mainChannel.invokeMethod<bool>(
+        'saveSmsRoutePresets',
+        {
+          'presets': nextPresets.map((p) => p.toJson()).toList(),
+          'activeId': newId,
+        },
+      );
+      if (!mounted) return;
+      if (saved == false) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('❌ Không lưu được bộ mẫu tuyến mới.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+      final currentTemplate = _smsTemplateController.text;
+      final effectiveTemplate =
+          newPreset.smsTemplate.trim().isNotEmpty ||
+              currentTemplate.trim().isEmpty
+          ? newPreset.smsTemplate
+          : currentTemplate;
+      setState(() {
+        _routePresets = nextPresets;
+        _activeRoutePresetId = newId;
+        _smsTemplateController.text = effectiveTemplate;
+        _quickNotes = List<SmsQuickNote>.unmodifiable(newPreset.quickNotes);
+        _previewSelectedNoteIndex = null;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('✅ Đã tạo bộ mẫu tuyến "${newPreset.name}"'),
+          backgroundColor: Colors.green[700],
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('❌ Không tạo được bộ mẫu tuyến: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  Future<void> _editOrDeleteActiveRoutePreset() async {
+    final active = _routePresets
+        .where((p) => p.id == _activeRoutePresetId)
+        .firstOrNull;
+    if (active == null) return;
+    final canDelete =
+        active.id != SmsRoutePreset.defaultPresetId &&
+        _routePresets.length > 1;
+    final result = await showEditRoutePresetDialog(
+      context,
+      preset: active,
+      canDelete: canDelete,
+    );
+    if (result == null || !mounted) return;
+
+    if (result.deleted) {
+      if (!canDelete) return;
+      final remaining = _routePresets
+          .where((p) => p.id != active.id)
+          .toList(growable: false);
+      if (remaining.isEmpty) return;
+      final fallbackTarget = remaining.firstWhere(
+        (p) => p.id == SmsRoutePreset.defaultPresetId,
+        orElse: () => remaining.first,
+      );
+      try {
+        final saved = await _mainChannel.invokeMethod<bool>(
+          'saveSmsRoutePresets',
+          {
+            'presets': remaining.map((p) => p.toJson()).toList(),
+            'activeId': fallbackTarget.id,
+          },
+        );
+        if (!mounted) return;
+        if (saved == false) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('❌ Không xóa được bộ mẫu tuyến.'),
+              backgroundColor: Colors.red,
+            ),
+          );
+          return;
+        }
+        setState(() {
+          _routePresets = List<SmsRoutePreset>.unmodifiable(remaining);
+        });
+        await _switchSmsRoutePreset(fallbackTarget.id);
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('❌ Không xóa được tuyến: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+      return;
+    }
+
+    final renamed = result.name?.trim() ?? '';
+    if (renamed.isEmpty || renamed == active.name) return;
+    final updatedPresets = List<SmsRoutePreset>.unmodifiable(
+      _routePresets.map(
+        (p) => p.id == active.id ? p.copyWith(name: renamed) : p,
+      ),
+    );
+    try {
+      final saved = await _mainChannel.invokeMethod<bool>(
+        'saveSmsRoutePresets',
+        {
+          'presets': updatedPresets.map((p) => p.toJson()).toList(),
+          'activeId': _activeRoutePresetId,
+        },
+      );
+      if (!mounted) return;
+      if (saved == false) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('❌ Không đổi tên được bộ mẫu tuyến.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+      setState(() {
+        _routePresets = updatedPresets;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('✅ Đã đổi tên tuyến thành "$renamed"'),
+          backgroundColor: Colors.green[700],
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('❌ Không đổi tên được tuyến: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
   Future<void> _saveSmsTemplate({bool showFeedback = true}) async {
     try {
+      final templateText = _smsTemplateController.text;
       await _mainChannel.invokeMethod('saveSmsTemplate', {
-        'template': _smsTemplateController.text,
+        'template': templateText,
       });
       await _mainChannel.invokeMethod('saveSmsQuickNotes', {
         'notes': _quickNotes.map((e) => e.toJson()).toList(),
       });
+      if (mounted) {
+        setState(() {
+          _routePresets = _syncLocalActivePreset(templateText, _quickNotes);
+        });
+      }
       if (mounted && showFeedback) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -779,6 +1105,9 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
     if (_smsConfigLoadStarted) {
       unawaited(_loadSmsConfig());
     }
+    if (mounted) {
+      setState(() => _carrierProfileReloadToken++);
+    }
   }
 
   Widget _buildDefaultSmsBanner() {
@@ -924,6 +1253,8 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
                     isLoading: _isSmsConfigLoading,
                     smsTemplateController: _smsTemplateController,
                     quickNotes: _quickNotes,
+                    routePresets: _routePresets,
+                    activeRoutePresetId: _activeRoutePresetId,
                     previewSelectedNoteIndex: _previewSelectedNoteIndex,
                     hasSmsPermission: _hasSmsPermission,
                     hasIncomingSmsPermission: _hasIncomingSmsPermission,
@@ -932,6 +1263,9 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
                     onSelectPreviewNoteIndex: (nextIndex) => setState(
                       () => _previewSelectedNoteIndex = nextIndex,
                     ),
+                    onSelectRoutePreset: _switchSmsRoutePreset,
+                    onCreateRoutePreset: _createSmsRoutePreset,
+                    onEditActiveRoutePreset: _editOrDeleteActiveRoutePreset,
                     onAddQuickNote: () => _addOrEditQuickNote(),
                     onEditQuickNote: (idx) => _addOrEditQuickNote(index: idx),
                     onDeleteQuickNote: _deleteQuickNote,
@@ -960,6 +1294,7 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
                 _LazyKeepAliveTab(
                   shouldBuild: _visitedTabs.contains(3),
                   builder: (_) => HomeUtilitiesTab(
+                    carrierReloadToken: _carrierProfileReloadToken,
                     onOpenBarcodeScanner: () => Navigator.of(context).push(
                       MaterialPageRoute(
                         builder: (_) => const BarcodeScannerScreen(),

@@ -9,12 +9,17 @@ class HomeMessagingQrTab extends StatelessWidget {
     required this.isLoading,
     required this.smsTemplateController,
     required this.quickNotes,
+    this.routePresets = const [],
+    this.activeRoutePresetId = SmsRoutePreset.defaultPresetId,
     required this.previewSelectedNoteIndex,
     required this.hasSmsPermission,
     required this.hasIncomingSmsPermission,
     required this.isAutoFakeSmsIntent,
     required this.licenseDetails,
     required this.onSelectPreviewNoteIndex,
+    this.onSelectRoutePreset,
+    this.onCreateRoutePreset,
+    this.onEditActiveRoutePreset,
     required this.onAddQuickNote,
     required this.onEditQuickNote,
     required this.onDeleteQuickNote,
@@ -29,12 +34,17 @@ class HomeMessagingQrTab extends StatelessWidget {
   final bool isLoading;
   final TextEditingController smsTemplateController;
   final List<SmsQuickNote> quickNotes;
+  final List<SmsRoutePreset> routePresets;
+  final String activeRoutePresetId;
   final int? previewSelectedNoteIndex;
   final bool hasSmsPermission;
   final bool hasIncomingSmsPermission;
   final bool isAutoFakeSmsIntent;
   final Map<String, dynamic>? licenseDetails;
   final ValueChanged<int?> onSelectPreviewNoteIndex;
+  final ValueChanged<String>? onSelectRoutePreset;
+  final VoidCallback? onCreateRoutePreset;
+  final VoidCallback? onEditActiveRoutePreset;
   final VoidCallback onAddQuickNote;
   final ValueChanged<int> onEditQuickNote;
   final ValueChanged<int> onDeleteQuickNote;
@@ -156,6 +166,10 @@ class HomeMessagingQrTab extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 12),
+          if (routePresets.isNotEmpty) ...[
+            _buildRoutePresetSwitcher(),
+            const SizedBox(height: 12),
+          ],
           _buildLicenseBanner(),
           const SizedBox(height: 8),
           _buildAutoFakeSmsSwitch(),
@@ -414,6 +428,111 @@ class HomeMessagingQrTab extends StatelessWidget {
                     : 'Cấp quyền nhận SMS',
               ),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRoutePresetSwitcher() {
+    final canAddMore = routePresets.length < SmsRoutePreset.maxPresets;
+    return Container(
+      key: const ValueKey('route_preset_switcher'),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.green.shade50.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.green.shade200),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.alt_route_rounded, size: 17, color: Colors.green[800]),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Bộ mẫu theo tuyến (${routePresets.length}/${SmsRoutePreset.maxPresets})',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.green[900],
+                  ),
+                ),
+              ),
+              if (onEditActiveRoutePreset != null)
+                IconButton(
+                  key: const ValueKey('route_preset_manage_btn'),
+                  onPressed: onEditActiveRoutePreset,
+                  icon: Icon(
+                    Icons.edit_outlined,
+                    size: 17,
+                    color: Colors.green[800],
+                  ),
+                  tooltip: 'Sửa / xóa tuyến đang chọn',
+                  padding: const EdgeInsets.all(4),
+                  constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                  visualDensity: VisualDensity.compact,
+                ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(
+            'Chạm 1 lần để đổi nhanh các nút ghi chú theo tuyến (giữ nguyên mẫu STK hiện tại nếu tuyến không đặt STK riêng).',
+            style: TextStyle(fontSize: 11, color: Colors.grey[700]),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              ...routePresets.map((preset) {
+                final selected = preset.id == activeRoutePresetId;
+                return ChoiceChip(
+                  key: ValueKey('route_preset_chip_${preset.id}'),
+                  label: Text(
+                    preset.name,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight:
+                          selected ? FontWeight.bold : FontWeight.normal,
+                    ),
+                  ),
+                  selected: selected,
+                  selectedColor: Colors.green.shade200,
+                  onSelected: (isSelected) {
+                    if (isSelected && !selected) {
+                      onSelectRoutePreset?.call(preset.id);
+                    }
+                  },
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: VisualDensity.compact,
+                );
+              }),
+              if (onCreateRoutePreset != null)
+                ActionChip(
+                  key: const ValueKey('route_preset_add_btn'),
+                  label: Text(
+                    '+ Thêm tuyến',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: canAddMore ? Colors.green[900] : Colors.grey[500],
+                    ),
+                  ),
+                  onPressed: canAddMore ? onCreateRoutePreset : null,
+                  backgroundColor: Colors.white,
+                  side: BorderSide(
+                    color: canAddMore
+                        ? Colors.green.shade400
+                        : Colors.grey.shade300,
+                  ),
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: VisualDensity.compact,
+                ),
+            ],
           ),
         ],
       ),
@@ -898,6 +1017,253 @@ class _QuickNoteEditorDialogState extends State<_QuickNoteEditorDialog> {
         ElevatedButton(
           onPressed: _submit,
           child: Text(isEditing ? 'Lưu' : 'Thêm'),
+        ),
+      ],
+    );
+  }
+}
+
+class CreateRoutePresetResult {
+  const CreateRoutePresetResult({
+    required this.name,
+    required this.smsTemplate,
+    required this.copyCurrentQuickNotes,
+  });
+
+  final String name;
+  final String smsTemplate;
+  final bool copyCurrentQuickNotes;
+}
+
+class EditRoutePresetResult {
+  const EditRoutePresetResult._({required this.deleted, this.name});
+
+  const EditRoutePresetResult.rename(String name)
+      : this._(deleted: false, name: name);
+
+  const EditRoutePresetResult.delete() : this._(deleted: true);
+
+  final bool deleted;
+  final String? name;
+}
+
+Future<CreateRoutePresetResult?> showCreateRoutePresetDialog(
+  BuildContext context,
+) {
+  return showDialog<CreateRoutePresetResult>(
+    context: context,
+    builder: (_) => const _CreateRoutePresetDialog(),
+  );
+}
+
+Future<EditRoutePresetResult?> showEditRoutePresetDialog(
+  BuildContext context, {
+  required SmsRoutePreset preset,
+  required bool canDelete,
+}) {
+  return showDialog<EditRoutePresetResult>(
+    context: context,
+    builder: (_) =>
+        _EditRoutePresetDialog(preset: preset, canDelete: canDelete),
+  );
+}
+
+class _CreateRoutePresetDialog extends StatefulWidget {
+  const _CreateRoutePresetDialog();
+
+  @override
+  State<_CreateRoutePresetDialog> createState() =>
+      _CreateRoutePresetDialogState();
+}
+
+class _CreateRoutePresetDialogState extends State<_CreateRoutePresetDialog> {
+  late final TextEditingController _nameController;
+  late final TextEditingController _templateController;
+  bool _copyCurrentQuickNotes = true;
+  String? _nameError;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController = TextEditingController();
+    _templateController = TextEditingController();
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _templateController.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final name = _nameController.text.trim();
+    if (name.isEmpty) {
+      setState(() => _nameError = 'Vui lòng nhập tên tuyến.');
+      return;
+    }
+    Navigator.of(context).pop(
+      CreateRoutePresetResult(
+        name: name,
+        smsTemplate: _templateController.text.trim(),
+        copyCurrentQuickNotes: _copyCurrentQuickNotes,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      key: const ValueKey('create_route_preset_dialog'),
+      title: const Text('Thêm bộ mẫu theo tuyến'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              key: const ValueKey('create_route_preset_name_field'),
+              controller: _nameController,
+              autofocus: true,
+              maxLength: 32,
+              onChanged: (_) {
+                if (_nameError != null) setState(() => _nameError = null);
+              },
+              decoration: InputDecoration(
+                labelText: 'Tên tuyến',
+                hintText: 'VD: Tuyến Công ty, Tuyến Chợ',
+                border: const OutlineInputBorder(),
+                errorText: _nameError,
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              key: const ValueKey('create_route_preset_template_field'),
+              controller: _templateController,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                labelText: 'Mẫu STK riêng (không bắt buộc)',
+                hintText: SmsPreviewFormatter.sampleTemplateHintText,
+                helperText: 'Để trống để dùng chung mẫu STK hiện tại.',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: _copyCurrentQuickNotes,
+              onChanged: (v) =>
+                  setState(() => _copyCurrentQuickNotes = v ?? true),
+              title: const Text(
+                'Sao chép các nút ghi chú hiện tại',
+                style: TextStyle(fontSize: 13),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Hủy'),
+        ),
+        ElevatedButton(
+          key: const ValueKey('create_route_preset_submit_btn'),
+          onPressed: _submit,
+          child: const Text('Tạo tuyến'),
+        ),
+      ],
+    );
+  }
+}
+
+class _EditRoutePresetDialog extends StatefulWidget {
+  const _EditRoutePresetDialog({
+    required this.preset,
+    required this.canDelete,
+  });
+
+  final SmsRoutePreset preset;
+  final bool canDelete;
+
+  @override
+  State<_EditRoutePresetDialog> createState() => _EditRoutePresetDialogState();
+}
+
+class _EditRoutePresetDialogState extends State<_EditRoutePresetDialog> {
+  late final TextEditingController _nameController;
+  String? _nameError;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController = TextEditingController(text: widget.preset.name);
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    super.dispose();
+  }
+
+  void _saveName() {
+    final name = _nameController.text.trim();
+    if (name.isEmpty) {
+      setState(() => _nameError = 'Tên tuyến không được để trống.');
+      return;
+    }
+    Navigator.of(context).pop(EditRoutePresetResult.rename(name));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      key: const ValueKey('edit_route_preset_dialog'),
+      title: const Text('Quản lý bộ mẫu tuyến'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              key: const ValueKey('edit_route_preset_name_field'),
+              controller: _nameController,
+              maxLength: 32,
+              onChanged: (_) {
+                if (_nameError != null) setState(() => _nameError = null);
+              },
+              decoration: InputDecoration(
+                labelText: 'Tên tuyến',
+                border: const OutlineInputBorder(),
+                errorText: _nameError,
+              ),
+            ),
+            if (!widget.canDelete)
+              Text(
+                'Tuyến Mặc định luôn được giữ lại làm cấu hình gốc.',
+                style: TextStyle(fontSize: 11.5, color: Colors.grey[600]),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        if (widget.canDelete)
+          TextButton(
+            key: const ValueKey('edit_route_preset_delete_btn'),
+            onPressed: () =>
+                Navigator.of(context).pop(const EditRoutePresetResult.delete()),
+            style: TextButton.styleFrom(foregroundColor: Colors.red[700]),
+            child: const Text('Xóa tuyến'),
+          ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Hủy'),
+        ),
+        ElevatedButton(
+          key: const ValueKey('edit_route_preset_save_btn'),
+          onPressed: _saveName,
+          child: const Text('Lưu tên'),
         ),
       ],
     );

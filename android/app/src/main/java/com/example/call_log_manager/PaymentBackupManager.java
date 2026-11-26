@@ -775,6 +775,10 @@ final class PaymentBackupManager {
             .put("bank_sms_match_senders", sendersArray);
         root.put("bankSmsMatch", bankSmsMatch);
 
+        // Optional H3.3 multi-carrier profile & route SMS presets (backward compatible with older backups)
+        root.put("carrierProfile", CarrierAppLauncher.exportForBackup(context));
+        root.put("smsRoutePresets", SmsRoutePresetStore.exportForBackup(context));
+
         return new TemplatesAndAccountBundle(root, configured);
     }
 
@@ -1124,12 +1128,15 @@ final class PaymentBackupManager {
         SharedPreferences.Editor editor = prefs.edit();
         boolean floatingDirty = false;
 
+        String restoredSmsTemplate = null;
         if (data.has("smsTemplate") && !data.isNull("smsTemplate")) {
-            editor.putString(KEY_SMS_TEMPLATE, data.optString("smsTemplate", ""));
+            restoredSmsTemplate = data.optString("smsTemplate", "");
+            editor.putString(KEY_SMS_TEMPLATE, restoredSmsTemplate);
             floatingDirty = true;
             templatesRestored = true;
         }
 
+        JSONArray restoredQuickNotes = null;
         if (data.has("smsQuickNotes") && data.optJSONArray("smsQuickNotes") != null) {
             boolean hasQuickNotes = data.optBoolean("hasQuickNotes", true);
             JSONArray rawNotes = data.optJSONArray("smsQuickNotes");
@@ -1148,6 +1155,7 @@ final class PaymentBackupManager {
                         } catch (JSONException ignored) {}
                     }
                 }
+                restoredQuickNotes = sanitized;
                 editor.putString(KEY_SMS_QUICK_NOTES, sanitized.toString());
                 floatingDirty = true;
                 templatesRestored = true;
@@ -1156,6 +1164,27 @@ final class PaymentBackupManager {
 
         if (floatingDirty) {
             editor.commit();
+        }
+
+        JSONObject routePresetsJson = data.optJSONObject("smsRoutePresets");
+        if (routePresetsJson != null) {
+            if (SmsRoutePresetStore.restoreFromBackup(context, routePresetsJson)) {
+                templatesRestored = true;
+            }
+        } else {
+            if (restoredSmsTemplate != null) {
+                SmsRoutePresetStore.syncActiveTemplate(context, restoredSmsTemplate);
+            }
+            if (restoredQuickNotes != null) {
+                SmsRoutePresetStore.syncActiveQuickNotes(context, restoredQuickNotes);
+            }
+        }
+
+        JSONObject carrierProfileJson = data.optJSONObject("carrierProfile");
+        if (carrierProfileJson != null) {
+            if (CarrierAppLauncher.restoreFromBackup(context, carrierProfileJson)) {
+                templatesRestored = true;
+            }
         }
 
         JSONObject account = data.optJSONObject("paymentAccount");

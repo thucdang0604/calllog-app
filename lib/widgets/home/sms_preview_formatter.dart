@@ -154,3 +154,128 @@ class SmsQuickNote {
     return SmsQuickNote(label: '', content: '');
   }
 }
+
+class SmsRoutePreset {
+  static const int maxPresets = 5;
+  static const String defaultPresetId = 'default';
+  static const String apartmentPresetId = 'apartment';
+  static const String streetPresetId = 'street';
+
+  final String id;
+  final String name;
+  final String smsTemplate;
+  final List<SmsQuickNote> quickNotes;
+
+  const SmsRoutePreset({
+    required this.id,
+    required this.name,
+    required this.smsTemplate,
+    required this.quickNotes,
+  });
+
+  SmsRoutePreset copyWith({
+    String? id,
+    String? name,
+    String? smsTemplate,
+    List<SmsQuickNote>? quickNotes,
+  }) {
+    return SmsRoutePreset(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      smsTemplate: smsTemplate ?? this.smsTemplate,
+      quickNotes: quickNotes ?? this.quickNotes,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id.trim(),
+        'name': name.trim(),
+        'smsTemplate': smsTemplate,
+        'quickNotes': quickNotes.take(6).map((e) => e.toJson()).toList(),
+      };
+
+  static SmsRoutePreset? fromDynamic(dynamic item) {
+    if (item is! Map) return null;
+    final id = (item['id'] ?? '').toString().trim();
+    final name = (item['name'] ?? '').toString().trim();
+    if (id.isEmpty || name.isEmpty) return null;
+    final template = (item['smsTemplate'] ?? '').toString();
+    final rawNotes = item['quickNotes'];
+    final notes = <SmsQuickNote>[];
+    if (rawNotes is List) {
+      for (final raw in rawNotes) {
+        if (notes.length >= 6) break;
+        final note = SmsQuickNote.fromDynamic(raw);
+        if (note.displayLabel.isNotEmpty) {
+          notes.add(note);
+        }
+      }
+    }
+    return SmsRoutePreset(
+      id: id,
+      name: name,
+      smsTemplate: template,
+      quickNotes: List<SmsQuickNote>.unmodifiable(notes),
+    );
+  }
+
+  /// Builds neutral starter presets matching Android's lazy initialization.
+  /// Never hardcodes any personal bank account (starter [smsTemplate] is `''`).
+  static List<SmsRoutePreset> buildStarterPresets({
+    required String currentTemplate,
+    required List<SmsQuickNote> currentQuickNotes,
+  }) {
+    return List<SmsRoutePreset>.unmodifiable([
+      SmsRoutePreset(
+        id: defaultPresetId,
+        name: 'Mặc định',
+        smsTemplate: currentTemplate,
+        quickNotes: List<SmsQuickNote>.unmodifiable(currentQuickNotes),
+      ),
+      SmsRoutePreset(
+        id: apartmentPresetId,
+        name: 'Tuyến Chung cư',
+        smsTemplate: '',
+        quickNotes: List<SmsQuickNote>.unmodifiable([
+          SmsQuickNote(label: 'Gửi sảnh', content: 'gui hang tai sanh chung cu'),
+          SmsQuickNote(
+            label: 'Gửi bảo vệ',
+            content: 'gui hang tai bao ve toa nha',
+          ),
+          SmsQuickNote(
+            label: 'Gửi tủ đồ',
+            content: 'gui hang vao tu do thong minh',
+          ),
+          SmsQuickNote(label: 'Lên tầng', content: 'em dang len tang giao hang'),
+          SmsQuickNote(label: 'Hẹn tối', content: 'hen giao lai buoi toi'),
+          SmsQuickNote(label: '0đ gửi sảnh', content: 'don 0d em gui tai sanh'),
+        ]),
+      ),
+      SmsRoutePreset(
+        id: streetPresetId,
+        name: 'Tuyến Nhà phố',
+        smsTemplate: '',
+        quickNotes: List<SmsQuickNote>.unmodifiable([
+          SmsQuickNote(
+            label: 'Gửi hàng xóm',
+            content: 'gui hang nho nha hang xom',
+          ),
+          SmsQuickNote(label: 'Treo cổng', content: 'em treo hang tai cong nha'),
+          SmsQuickNote(
+            label: 'Gọi lại',
+            content: 'khong lien lac duoc vui long goi lai',
+          ),
+          SmsQuickNote(label: 'Hẹn chiều', content: 'hen giao lai buoi chieu'),
+          SmsQuickNote(
+            label: 'Đổi địa chỉ',
+            content: 'xac nhan doi dia chi giao hang',
+          ),
+          SmsQuickNote(
+            label: '0đ treo cổng',
+            content: 'don 0d em treo tai cong',
+          ),
+        ]),
+      ),
+    ]);
+  }
+}

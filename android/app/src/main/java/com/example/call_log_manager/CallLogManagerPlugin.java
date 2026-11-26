@@ -248,6 +248,21 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
             case "saveSmsQuickNotes":
                 saveSmsQuickNotes(call, result);
                 break;
+            case "getCarrierProfileConfig":
+                getCarrierProfileConfig(result);
+                break;
+            case "saveCarrierProfileConfig":
+                saveCarrierProfileConfig(call, result);
+                break;
+            case "getSmsRoutePresets":
+                getSmsRoutePresets(result);
+                break;
+            case "saveSmsRoutePresets":
+                saveSmsRoutePresets(call, result);
+                break;
+            case "switchSmsRoutePreset":
+                switchSmsRoutePreset(call, result);
+                break;
             case "getPaymentTrackingRecords":
                 getPaymentTrackingRecords(result);
                 break;
@@ -686,6 +701,7 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
         if (template != null) {
             android.content.SharedPreferences prefs = context.getSharedPreferences("floating_window_state", Context.MODE_PRIVATE);
             prefs.edit().putString("sms_template", template).apply();
+            SmsRoutePresetStore.syncActiveTemplate(context, template);
             result.success(true);
         } else {
             result.success(false);
@@ -772,10 +788,123 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
             }
             android.content.SharedPreferences prefs = context.getSharedPreferences("floating_window_state", Context.MODE_PRIVATE);
             prefs.edit().putString("sms_quick_notes", arr.toString()).apply();
+            SmsRoutePresetStore.syncActiveQuickNotes(context, arr);
             result.success(true);
         } else {
             result.success(false);
         }
+    }
+
+    private void getCarrierProfileConfig(Result result) {
+        final Context appContext = context;
+        if (appContext == null) {
+            result.error("NO_CONTEXT", "Ứng dụng chưa sẵn sàng", null);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                Map<String, Object> config = CarrierAppLauncher.getConfigMap(appContext);
+                mainHandler.post(() -> result.success(config));
+            } catch (Exception e) {
+                Log.e("CallLogManager", "getCarrierProfileConfig failed", e);
+                mainHandler.post(() -> result.error("CARRIER_CONFIG_ERROR", e.getMessage(), null));
+            }
+        });
+    }
+
+    private void saveCarrierProfileConfig(MethodCall call, Result result) {
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(false);
+            return;
+        }
+        final String primaryId = call.argument("primaryId");
+        final Object rawSecondary = call.argument("secondaryIds");
+        final String customPackage = call.argument("customPackage");
+        final List<String> secondaryIds = new ArrayList<>();
+        if (rawSecondary instanceof List) {
+            for (Object item : (List<?>) rawSecondary) {
+                if (item != null) {
+                    secondaryIds.add(item.toString());
+                }
+            }
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                boolean saved = CarrierAppLauncher.saveConfig(
+                    appContext,
+                    primaryId,
+                    secondaryIds,
+                    customPackage
+                );
+                mainHandler.post(() -> result.success(saved));
+            } catch (Exception e) {
+                Log.e("CallLogManager", "saveCarrierProfileConfig failed", e);
+                mainHandler.post(() -> result.error("CARRIER_SAVE_ERROR", e.getMessage(), null));
+            }
+        });
+    }
+
+    private void getSmsRoutePresets(Result result) {
+        final Context appContext = context;
+        if (appContext == null) {
+            result.error("NO_CONTEXT", "Ứng dụng chưa sẵn sàng", null);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                Map<String, Object> payload = SmsRoutePresetStore.getPresetsPayload(appContext);
+                mainHandler.post(() -> result.success(payload));
+            } catch (Exception e) {
+                Log.e("CallLogManager", "getSmsRoutePresets failed", e);
+                mainHandler.post(() -> result.error("ROUTE_PRESETS_ERROR", e.getMessage(), null));
+            }
+        });
+    }
+
+    private void saveSmsRoutePresets(MethodCall call, Result result) {
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(false);
+            return;
+        }
+        final List<?> presets = call.argument("presets");
+        final String activeId = call.argument("activeId");
+        backgroundExecutor.execute(() -> {
+            try {
+                boolean saved = SmsRoutePresetStore.savePresets(appContext, presets, activeId);
+                mainHandler.post(() -> result.success(saved));
+            } catch (Exception e) {
+                Log.e("CallLogManager", "saveSmsRoutePresets failed", e);
+                mainHandler.post(() -> result.error("ROUTE_PRESETS_SAVE_ERROR", e.getMessage(), null));
+            }
+        });
+    }
+
+    private void switchSmsRoutePreset(MethodCall call, Result result) {
+        final Context appContext = context;
+        if (appContext == null) {
+            result.error("NO_CONTEXT", "Ứng dụng chưa sẵn sàng", null);
+            return;
+        }
+        final String presetId = call.argument("presetId");
+        backgroundExecutor.execute(() -> {
+            try {
+                Map<String, Object> payload = SmsRoutePresetStore.switchPreset(appContext, presetId);
+                if (payload == null) {
+                    mainHandler.post(() -> result.error(
+                        "PRESET_NOT_FOUND",
+                        "Không tìm thấy bộ mẫu tuyến đã chọn.",
+                        null
+                    ));
+                    return;
+                }
+                mainHandler.post(() -> result.success(payload));
+            } catch (Exception e) {
+                Log.e("CallLogManager", "switchSmsRoutePreset failed", e);
+                mainHandler.post(() -> result.error("ROUTE_PRESET_SWITCH_ERROR", e.getMessage(), null));
+            }
+        });
     }
 
     private void getPaymentTrackingRecords(Result result) {

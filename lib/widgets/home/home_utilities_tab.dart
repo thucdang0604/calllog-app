@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../carrier_profile_card.dart';
 import '../fake_gps_widget.dart';
 import '../tab_guide_banner.dart';
 import '../timemark_camera_widget.dart';
@@ -9,10 +10,12 @@ class HomeUtilitiesTab extends StatelessWidget {
     super.key,
     required this.onOpenBarcodeScanner,
     required this.onOpenShiftSummary,
+    this.carrierReloadToken = 0,
   });
 
   final VoidCallback onOpenBarcodeScanner;
   final VoidCallback onOpenShiftSummary;
+  final int carrierReloadToken;
 
   @override
   Widget build(BuildContext context) {
@@ -25,6 +28,13 @@ class HomeUtilitiesTab extends StatelessWidget {
             title: 'Hướng dẫn cài đặt & sử dụng Tiện ích',
             accentColor: Colors.purple,
             sections: [
+              TabGuideSection(
+                heading: 'Hồ sơ Đa hãng Vận chuyển',
+                steps: [
+                  'Chọn Hãng vận chuyển chính và bật thêm Hãng chạy ghép (SPX, GHTK, J&T, Viettel Post, Best, hoặc app tùy chỉnh).',
+                  'Khi chạm mã vận đơn trên popup nổi, app tự nhận diện tiền tố mã để sao chép và mở đúng ứng dụng hãng tương ứng.',
+                ],
+              ),
               TabGuideSection(
                 heading: 'Fake GPS (Vị trí giả lập)',
                 steps: [
@@ -41,6 +51,7 @@ class HomeUtilitiesTab extends StatelessWidget {
               ),
             ],
           ),
+          CarrierProfileCard(reloadToken: carrierReloadToken),
           const FakeGpsWidget(),
           const TimeMarkCameraWidget(),
           Padding(

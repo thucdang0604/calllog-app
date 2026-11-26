@@ -224,7 +224,22 @@
     
     <queries>
         <package android:name="com.zing.zalo" />
+        <!-- Multi-carrier driver & delivery apps (Android 11+ package visibility) -->
         <package android:name="com.mpds" />
+        <package android:name="com.shopee.spx.driver" />
+        <package android:name="com.spx.driver" />
+        <package android:name="com.shopee.spx" />
+        <package android:name="vn.ghtk.driver" />
+        <package android:name="com.giaohangtietkiem.driver" />
+        <package android:name="vn.ghtk.app" />
+        <package android:name="com.jtexpress.vn.driver" />
+        <package android:name="com.msd.JTClient" />
+        <package android:name="com.jtexpress.vn" />
+        <package android:name="com.viettel.viettelpost.driver" />
+        <package android:name="com.viettel.VTPStaff" />
+        <package android:name="com.viettel.viettelpost" />
+        <package android:name="com.bestinc.vn.driver" />
+        <package android:name="com.bestinc.vn" />
         <intent>
             <action android:name="android.intent.action.SENDTO" />
             <data android:scheme="smsto" />
