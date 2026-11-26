@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../widgets/bill_verify_sheet.dart';
 import '../widgets/full_backup_dialogs.dart';
 import '../widgets/pinned_sliver_header.dart';
 import '../widgets/tab_guide_banner.dart';
@@ -152,6 +153,7 @@ class _PaymentReconciliationScreenState
   bool _pendingRecaptureRefresh = false;
   bool _isLoading = true;
   bool _backupBusy = false;
+  bool _billVerifyBusy = false;
   bool _batchExportBusy = false;
   int _batchExportCount = 0;
   String? _error;
@@ -689,6 +691,53 @@ class _PaymentReconciliationScreenState
     );
   }
 
+  Future<void> _pickAndVerifyBillImage() async {
+    if (_billVerifyBusy) return;
+    setState(() => _billVerifyBusy = true);
+    Map<dynamic, dynamic>? raw;
+    try {
+      raw = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'pickAndVerifyBillImage',
+      );
+    } catch (error) {
+      if (mounted) {
+        setState(() => _billVerifyBusy = false);
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text('Không kiểm tra được ảnh bill: $error'),
+              backgroundColor: Colors.red.shade700,
+            ),
+          );
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _billVerifyBusy = false);
+    if (raw == null) return;
+
+    final confirmed = await showBillVerifySheet(
+      context,
+      result: BillVerificationResult.fromMap(raw),
+      channel: _channel,
+    );
+    if (confirmed == true && mounted) {
+      await _loadRecords(showLoading: false);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: const Text(
+              '✅ Đã khớp ảnh bill chuyển khoản & chuyển đơn sang Đã nhận!',
+            ),
+            backgroundColor: Colors.green.shade700,
+          ),
+        );
+    }
+  }
+
   Future<void> _showRecordDetails(_PaymentRecord record) async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
@@ -905,6 +954,22 @@ class _PaymentReconciliationScreenState
   List<Widget> _buildActionControls(BuildContext context) {
     return [
       IconButton(
+        key: const ValueKey('verify_bill_image_button'),
+        visualDensity: VisualDensity.compact,
+        onPressed: _billVerifyBusy ? null : _pickAndVerifyBillImage,
+        tooltip: 'Kiểm tra ảnh Bill',
+        icon: _billVerifyBusy
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : Icon(
+                Icons.document_scanner_outlined,
+                color: Colors.teal.shade700,
+              ),
+      ),
+      IconButton(
         key: const ValueKey('bank_sms_settings_button'),
         visualDensity: VisualDensity.compact,
         onPressed: _openBankSmsMatchSettings,
@@ -932,7 +997,9 @@ class _PaymentReconciliationScreenState
         tooltip: 'Tùy chọn mở rộng',
         icon: const Icon(Icons.more_vert),
         onSelected: (action) {
-          if (action == 'bank_sms_match') {
+          if (action == 'verify_bill') {
+            _pickAndVerifyBillImage();
+          } else if (action == 'bank_sms_match') {
             _openBankSmsMatchSettings();
           } else if (action == 'export') {
             _handleBackup(false);
@@ -941,6 +1008,10 @@ class _PaymentReconciliationScreenState
           }
         },
         itemBuilder: (_) => const [
+          PopupMenuItem(
+            value: 'verify_bill',
+            child: Text('Kiểm tra ảnh Bill'),
+          ),
           PopupMenuItem(
             value: 'bank_sms_match',
             child: Text('Gợi ý SMS Banking'),

@@ -36,9 +36,10 @@ final class PaymentTrackingStore {
     private static final int MAX_CUSTOM_BANK_SENDERS = 50;
     private static final int MAX_BANK_SENDER_LENGTH = 32;
     private static final String DATABASE_NAME = "payment_tracking.db";
-    private static final int DB_VERSION = 2;
+    private static final int DB_VERSION = 3;
     private static final String TABLE = "records";
     private static final Pattern NON_DIGITS_PATTERN = Pattern.compile("\\D");
+    private static final Pattern SHA256_HEX_PATTERN = Pattern.compile("^[0-9a-f]{64}$");
     private static DatabaseHelper helper;
     private static volatile boolean isMigrated = false;
 
@@ -66,23 +67,19 @@ final class PaymentTrackingStore {
                 + "bank_match_snippet TEXT NOT NULL DEFAULT '', "
                 + "bank_match_at INTEGER NOT NULL DEFAULT 0, "
                 + "bank_match_ambiguous INTEGER NOT NULL DEFAULT 0, "
+                + "bill_sha256 TEXT NOT NULL DEFAULT '', "
+                + "bill_verified_at INTEGER NOT NULL DEFAULT 0, "
                 + "record_json TEXT NOT NULL)");
             db.execSQL("CREATE INDEX records_phone_status_idx ON " + TABLE
                 + " (phone_norm, status, channel, sent_at)");
+            db.execSQL("CREATE INDEX records_bill_sha256_idx ON " + TABLE
+                + " (bill_sha256)");
         }
 
         @Override
         public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+            Set<String> existingColumns = readExistingColumns(db);
             if (oldVersion < 2) {
-                Set<String> existingColumns = new HashSet<>();
-                try (Cursor cursor = db.rawQuery("PRAGMA table_info(" + TABLE + ")", null)) {
-                    int nameIdx = cursor.getColumnIndex("name");
-                    while (cursor.moveToNext()) {
-                        if (nameIdx >= 0) {
-                            existingColumns.add(cursor.getString(nameIdx));
-                        }
-                    }
-                }
                 addColumnIfMissing(db, existingColumns, "bank_match_suggested", "INTEGER NOT NULL DEFAULT 0");
                 addColumnIfMissing(db, existingColumns, "bank_match_sender", "TEXT NOT NULL DEFAULT ''");
                 addColumnIfMissing(db, existingColumns, "bank_match_amount", "TEXT NOT NULL DEFAULT ''");
@@ -90,6 +87,25 @@ final class PaymentTrackingStore {
                 addColumnIfMissing(db, existingColumns, "bank_match_at", "INTEGER NOT NULL DEFAULT 0");
                 addColumnIfMissing(db, existingColumns, "bank_match_ambiguous", "INTEGER NOT NULL DEFAULT 0");
             }
+            if (oldVersion < 3) {
+                addColumnIfMissing(db, existingColumns, "bill_sha256", "TEXT NOT NULL DEFAULT ''");
+                addColumnIfMissing(db, existingColumns, "bill_verified_at", "INTEGER NOT NULL DEFAULT 0");
+                db.execSQL("CREATE INDEX IF NOT EXISTS records_bill_sha256_idx ON " + TABLE
+                    + " (bill_sha256)");
+            }
+        }
+
+        private static Set<String> readExistingColumns(SQLiteDatabase db) {
+            Set<String> existingColumns = new HashSet<>();
+            try (Cursor cursor = db.rawQuery("PRAGMA table_info(" + TABLE + ")", null)) {
+                int nameIdx = cursor.getColumnIndex("name");
+                while (cursor.moveToNext()) {
+                    if (nameIdx >= 0) {
+                        existingColumns.add(cursor.getString(nameIdx));
+                    }
+                }
+            }
+            return existingColumns;
         }
 
         private static void addColumnIfMissing(
@@ -100,6 +116,7 @@ final class PaymentTrackingStore {
         ) {
             if (!existingColumns.contains(columnName)) {
                 db.execSQL("ALTER TABLE " + TABLE + " ADD COLUMN " + columnName + " " + definition);
+                existingColumns.add(columnName);
             }
         }
     }
@@ -808,6 +825,69 @@ final class PaymentTrackingStore {
         return findRecordLocked(database(context), id);
     }
 
+    static synchronized JSONObject findRecordByBillSha256(Context context, String sha256) {
+        String cleanSha = normalizeBillSha256(sha256);
+        if (context == null || cleanSha.isEmpty()) return null;
+        SQLiteDatabase db = database(context);
+        try (Cursor cursor = db.query(
+            TABLE,
+            new String[] {"record_json"},
+            "bill_sha256=?",
+            new String[] {cleanSha},
+            null,
+            null,
+            "bill_verified_at DESC, created_at DESC",
+            "1"
+        )) {
+            if (cursor.moveToFirst()) {
+                return new JSONObject(cursor.getString(0));
+            }
+        } catch (JSONException ignored) {}
+        return null;
+    }
+
+    static boolean confirmPaymentWithBillHash(
+        Context context,
+        String recordId,
+        String billSha256,
+        long verifiedAt
+    ) {
+        if (context == null || recordId == null || recordId.trim().isEmpty()) return false;
+        final String trimmedId = recordId.trim();
+        final String cleanSha = normalizeBillSha256(billSha256);
+        final long effectiveAt = verifiedAt > 0L ? verifiedAt : System.currentTimeMillis();
+
+        final boolean updated;
+        synchronized (PaymentTrackingStore.class) {
+            SQLiteDatabase db = database(context);
+            db.beginTransaction();
+            try {
+                JSONObject record = findRecordLocked(db, trimmedId);
+                if (record == null) {
+                    return false;
+                }
+                record.put("status", STATUS_RECEIVED);
+                record.put("receivedAt", effectiveAt);
+                clearBankSuggestionFields(record);
+                record.put("billSha256", cleanSha);
+                record.put("billVerifiedAt", effectiveAt);
+                updated = putRecord(db, record, false) != -1;
+                if (updated) {
+                    db.setTransactionSuccessful();
+                }
+            } catch (JSONException ignored) {
+                return false;
+            } finally {
+                db.endTransaction();
+            }
+        }
+        if (updated) {
+            PaymentTrackingEventBus.notifyRecordsChanged();
+            FloatingWindowService.refreshPaymentQueueIfVisible();
+        }
+        return updated;
+    }
+
     private static JSONObject findRecordLocked(SQLiteDatabase db, String id) {
         if (id == null || id.isEmpty()) return null;
         try (Cursor cursor = db.query(TABLE, new String[] {"record_json"},
@@ -843,9 +923,17 @@ final class PaymentTrackingStore {
         values.put("bank_match_snippet", record.optString("bankMatchSnippet", ""));
         values.put("bank_match_at", record.optLong("bankMatchAt", 0L));
         values.put("bank_match_ambiguous", record.optBoolean("bankMatchAmbiguous", false) ? 1 : 0);
+        values.put("bill_sha256", normalizeBillSha256(record.optString("billSha256", "")));
+        values.put("bill_verified_at", record.optLong("billVerifiedAt", 0L));
         values.put("record_json", record.toString());
         return db.insertWithOnConflict(TABLE, null, values,
             ignoreDuplicate ? SQLiteDatabase.CONFLICT_IGNORE : SQLiteDatabase.CONFLICT_REPLACE);
+    }
+
+    private static String normalizeBillSha256(String sha256) {
+        if (sha256 == null) return "";
+        String normalized = sha256.trim().toLowerCase(java.util.Locale.ROOT);
+        return SHA256_HEX_PATTERN.matcher(normalized).matches() ? normalized : "";
     }
 
     private static void addPath(java.util.List<String> paths, String path) {

@@ -19,6 +19,7 @@ import android.os.Bundle;
 import android.provider.CallLog;
 import android.provider.Settings;
 import android.provider.Telephony;
+import android.util.Base64;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -64,6 +65,7 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
     private static final int BATCH_EXPORT_PAYMENT_PODS_PERMISSION_REQUEST_CODE = 1009;
     private static final int EXPORT_FULL_BACKUP_REQUEST_CODE = 1010;
     private static final int IMPORT_FULL_BACKUP_REQUEST_CODE = 1011;
+    private static final int PICK_BILL_IMAGE_REQUEST_CODE = 1012;
 
     private MethodChannel channel;
     private EventChannel paymentTrackingEvents;
@@ -77,6 +79,7 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
     private ActivityPluginBinding activityBinding;
     private Result pendingPaymentBackupResult;
     private Result pendingFullBackupResult;
+    private Result pendingPickBillImageResult;
     private PaymentBackupManager.BackupOptions pendingFullExportOptions;
     private char[] pendingFullExportPassword;
     private Result pendingPermissionResult;
@@ -205,6 +208,10 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
             pendingFullBackupResult.success(null);
             pendingFullBackupResult = null;
         }
+        if (pendingPickBillImageResult != null) {
+            pendingPickBillImageResult.success(null);
+            pendingPickBillImageResult = null;
+        }
         pendingFullExportOptions = null;
         if (pendingFullExportPassword != null) {
             BackupCrypto.wipe(pendingFullExportPassword);
@@ -286,6 +293,21 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                 break;
             case "savePaymentAccountSettings":
                 savePaymentAccountSettings(call, result);
+                break;
+            case "generateOfflineVietQrPreview":
+                generateOfflineVietQrPreview(call, result);
+                break;
+            case "pickAndVerifyBillImage":
+                pickAndVerifyBillImage(result);
+                break;
+            case "verifySharedBillFile":
+                verifySharedBillFile(call, result);
+                break;
+            case "consumePendingSharedBill":
+                result.success(BillOcrScanner.INSTANCE.consumePendingSharedBillPath());
+                break;
+            case "confirmPaymentWithBillHash":
+                confirmPaymentWithBillHash(call, result);
                 break;
             case "setPaymentTrackingReceived":
                 setPaymentTrackingReceived(call, result);
@@ -1237,6 +1259,34 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
             });
             return true;
         }
+        if (requestCode == PICK_BILL_IMAGE_REQUEST_CODE) {
+            Result result = pendingPickBillImageResult;
+            pendingPickBillImageResult = null;
+            if (result == null) return true;
+            if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null || context == null) {
+                result.success(null);
+                return true;
+            }
+            final Context appContext = context;
+            final Uri uri = data.getData();
+            backgroundExecutor.execute(() -> {
+                try {
+                    Map<String, Object> verification = BillOcrScanner.INSTANCE.verifyFromContentUri(
+                        appContext,
+                        uri
+                    );
+                    mainHandler.post(() -> result.success(verification));
+                } catch (Exception error) {
+                    Log.e("CallLogManager", "Bill image OCR verification failed", error);
+                    mainHandler.post(() -> result.error(
+                        "BILL_OCR_FAILED",
+                        error.getMessage() != null ? error.getMessage() : "Không thể kiểm tra ảnh bill.",
+                        null
+                    ));
+                }
+            });
+            return true;
+        }
         if (requestCode != EXPORT_PAYMENT_BACKUP_REQUEST_CODE
             && requestCode != IMPORT_PAYMENT_BACKUP_REQUEST_CODE) return false;
         Result result = pendingPaymentBackupResult;
@@ -1269,6 +1319,7 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
         String accountNumber = call.argument("accountNumber");
         String accountName = call.argument("accountName");
         Boolean verified = call.argument("verified");
+        Boolean useOfflineDynamicVietQr = call.argument("useOfflineDynamicVietQr");
         boolean saved = PaymentQrShareManager.saveSettings(
             context,
             bankName,
@@ -1276,10 +1327,163 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
             bankId,
             accountNumber,
             accountName,
-            Boolean.TRUE.equals(verified)
+            Boolean.TRUE.equals(verified),
+            useOfflineDynamicVietQr == null ? true : useOfflineDynamicVietQr
         );
         if (saved) result.success(true);
         else result.error("INVALID_PAYMENT_ACCOUNT", "Thông tin ngân hàng hoặc tài khoản chưa hợp lệ", null);
+    }
+
+    private void generateOfflineVietQrPreview(MethodCall call, Result result) {
+        final Context appContext = context;
+        if (appContext == null) {
+            result.error("NO_CONTEXT", "Application context is null", null);
+            return;
+        }
+        final String argBankName = call.argument("bankName");
+        final String argBankBin = call.argument("bankBin");
+        final String argAccountNumber = call.argument("accountNumber");
+        final String argAccountName = call.argument("accountName");
+        final String argOrderCode = call.argument("orderCode");
+        final Object rawAmount = call.argument("amountVnd");
+        final long amountVnd = parseOptionalLong(rawAmount);
+
+        backgroundExecutor.execute(() -> {
+            try {
+                PaymentQrShareManager.BankConfig saved = PaymentQrShareManager.getBankConfig(appContext);
+                String bankName = isBlank(argBankName) ? saved.bankName : argBankName.trim();
+                String bankBin = isBlank(argBankBin) ? saved.bankBin : argBankBin.trim();
+                String accountNumber = isBlank(argAccountNumber) ? saved.accountNumber : argAccountNumber.trim();
+                String accountName = isBlank(argAccountName) ? saved.accountName : argAccountName.trim();
+                PaymentQrShareManager.BankConfig effective = new PaymentQrShareManager.BankConfig(
+                    bankName,
+                    bankBin,
+                    bankBin,
+                    accountNumber,
+                    accountName,
+                    saved.verified,
+                    true
+                );
+                PaymentQrShareManager.OfflineQrPreviewResult preview =
+                    PaymentQrShareManager.renderOfflineVietQrPreviewBytes(
+                        effective,
+                        amountVnd,
+                        argOrderCode == null ? "" : argOrderCode
+                    );
+                Map<String, Object> response = new HashMap<>(4);
+                response.put("pngBase64", Base64.encodeToString(preview.pngBytes, Base64.NO_WRAP));
+                response.put("payload", preview.payload);
+                response.put("isDynamic", preview.isDynamic);
+                response.put("amountVnd", amountVnd);
+                mainHandler.post(() -> result.success(response));
+            } catch (Exception error) {
+                Log.w("CallLogManager", "Failed to generate offline VietQR preview", error);
+                mainHandler.post(() -> result.error(
+                    "OFFLINE_VIETQR_PREVIEW_FAILED",
+                    error.getMessage() != null ? error.getMessage() : "Không thể tạo xem trước VietQR offline.",
+                    null
+                ));
+            }
+        });
+    }
+
+    private void pickAndVerifyBillImage(Result result) {
+        if (activity == null) {
+            result.error("NO_ACTIVITY", "Không mở được màn chọn ảnh bill.", null);
+            return;
+        }
+        if (pendingPickBillImageResult != null) {
+            result.error("BILL_PICKER_BUSY", "Đang chọn một ảnh bill khác.", null);
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("image/*");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            pendingPickBillImageResult = result;
+            activity.startActivityForResult(intent, PICK_BILL_IMAGE_REQUEST_CODE);
+        } catch (Exception error) {
+            pendingPickBillImageResult = null;
+            result.error(
+                "BILL_PICKER_FAILED",
+                "Không mở được thư viện ảnh: " + error.getMessage(),
+                null
+            );
+        }
+    }
+
+    private void verifySharedBillFile(MethodCall call, Result result) {
+        final Context appContext = context;
+        if (appContext == null) {
+            result.error("NO_CONTEXT", "Application context is null", null);
+            return;
+        }
+        final String filePath = call.argument("filePath");
+        if (isBlank(filePath)) {
+            result.error("INVALID_ARGUMENTS", "Thiếu đường dẫn ảnh bill chia sẻ.", null);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                Map<String, Object> verification = BillOcrScanner.INSTANCE.verifyFromSharedFilePath(
+                    appContext,
+                    filePath
+                );
+                mainHandler.post(() -> result.success(verification));
+            } catch (Exception error) {
+                Log.e("CallLogManager", "Shared bill file verification failed", error);
+                mainHandler.post(() -> result.error(
+                    "BILL_OCR_FAILED",
+                    error.getMessage() != null ? error.getMessage() : "Không thể kiểm tra ảnh bill.",
+                    null
+                ));
+            }
+        });
+    }
+
+    private void confirmPaymentWithBillHash(MethodCall call, Result result) {
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(false);
+            return;
+        }
+        final String id = call.argument("id");
+        final String billSha256 = call.argument("billSha256");
+        if (isBlank(id)) {
+            result.error("INVALID_ARGUMENT", "Thiếu mã khoản cần xác nhận.", null);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                boolean confirmed = PaymentTrackingStore.confirmPaymentWithBillHash(
+                    appContext,
+                    id,
+                    billSha256 == null ? "" : billSha256,
+                    System.currentTimeMillis()
+                );
+                mainHandler.post(() -> result.success(confirmed));
+            } catch (Exception error) {
+                Log.e("CallLogManager", "confirmPaymentWithBillHash failed", error);
+                mainHandler.post(() -> result.error(
+                    "CONFIRM_BILL_HASH_FAILED",
+                    error.getMessage(),
+                    null
+                ));
+            }
+        });
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.trim().isEmpty();
+    }
+
+    private static long parseOptionalLong(Object raw) {
+        if (raw == null) return 0L;
+        if (raw instanceof Number) {
+            return Math.max(0L, ((Number) raw).longValue());
+        }
+        return SmsReplyMatcher.parseVndAmountString(raw.toString());
     }
 
     private void setPaymentTrackingZaloStatus(MethodCall call, Result result) {

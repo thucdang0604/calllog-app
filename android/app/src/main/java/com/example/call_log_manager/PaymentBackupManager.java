@@ -753,6 +753,8 @@ final class PaymentBackupManager {
         String accountNumber = stringValue(accountSettings.get("accountNumber"));
         String accountName = stringValue(accountSettings.get("accountName"));
         boolean verified = Boolean.TRUE.equals(accountSettings.get("verified"));
+        boolean useOfflineDynamicVietQr = !accountSettings.containsKey("useOfflineDynamicVietQr")
+            || Boolean.TRUE.equals(accountSettings.get("useOfflineDynamicVietQr"));
         boolean configured = !bankBin.isEmpty() && !accountNumber.isEmpty() && !accountName.isEmpty();
 
         JSONObject accountJson = new JSONObject()
@@ -762,7 +764,8 @@ final class PaymentBackupManager {
             .put("bankId", bankId)
             .put("accountNumber", accountNumber)
             .put("accountName", accountName)
-            .put("verified", verified);
+            .put("verified", verified)
+            .put("useOfflineDynamicVietQr", useOfflineDynamicVietQr);
         root.put("paymentAccount", accountJson);
 
         // Allowlist ONLY opt-in Bank SMS Match settings
@@ -1198,6 +1201,7 @@ final class PaymentBackupManager {
             String accountNumber = account.optString("accountNumber", "").trim();
             String accountName = account.optString("accountName", "").trim();
             boolean verified = account.optBoolean("verified", false);
+            boolean useOfflineDynamicVietQr = account.optBoolean("useOfflineDynamicVietQr", true);
             if (!bankBin.isEmpty() && !accountNumber.isEmpty() && !accountName.isEmpty()) {
                 accountRestored = PaymentQrShareManager.saveSettings(
                     context,
@@ -1206,7 +1210,8 @@ final class PaymentBackupManager {
                     bankId,
                     accountNumber,
                     accountName,
-                    verified
+                    verified,
+                    useOfflineDynamicVietQr
                 );
             }
         }

@@ -7,8 +7,10 @@ import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import android.provider.Telephony
+import android.util.Log
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -24,7 +26,13 @@ class MainActivity: FlutterActivity() {
     private val updateVerifyExecutor = Executors.newSingleThreadExecutor()
 
     companion object {
+        private const val TAG = "MainActivity"
         private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        handleSharedBillIntent(intent)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -138,6 +146,7 @@ class MainActivity: FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         dispatchTimeMarkRequest(intent)
+        handleSharedBillIntent(intent)
     }
 
     override fun onResume() {
@@ -319,6 +328,46 @@ class MainActivity: FlutterActivity() {
             .putBoolean("pending", true)
             .apply()
         eventChannel.invokeMethod("captureTimeMark", null)
+    }
+
+    private fun handleSharedBillIntent(intent: Intent?) {
+        if (intent == null || intent.action != Intent.ACTION_SEND) return
+        val mimeType = intent.type?.lowercase(Locale.ROOT).orEmpty()
+        if (!mimeType.startsWith("image/")) return
+
+        val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        } ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+
+        if (streamUri == null || !"content".equals(streamUri.scheme, ignoreCase = true)) {
+            return
+        }
+
+        // Consume intent action so configuration changes do not re-trigger the same share.
+        intent.action = null
+        intent.removeExtra(Intent.EXTRA_STREAM)
+
+        updateVerifyExecutor.execute {
+            try {
+                val stagedPath = BillOcrScanner.stageSharedBillUri(this, streamUri)
+                BillOcrScanner.setPendingSharedBillPath(stagedPath)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (::eventChannel.isInitialized) {
+                        try {
+                            eventChannel.invokeMethod("sharedBillImageReady", null)
+                        } catch (_: Exception) {
+                            // Flutter listener not attached yet; SimpleHomeScreen will consumePendingSharedBill on init.
+                        }
+                    }
+                }
+            } catch (error: Exception) {
+                Log.w(TAG, "Failed to stage shared bill image URI", error)
+            }
+        }
     }
 
     override fun onDestroy() {
