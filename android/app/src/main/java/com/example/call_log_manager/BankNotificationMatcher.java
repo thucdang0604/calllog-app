@@ -128,27 +128,62 @@ final class BankNotificationMatcher {
     );
 
     // Balance stripping (strictly horizontal whitespace [ \t] so "Biến động số dư\n+155,000 VND"
-    // never gobbles across lines, and "SD TK 001100****2011" / "Số dư TK 0011001232011 thay đổi" stays intact).
+    // and single-line "Biến động số dư: +155,000 VND" are never gobbled, and account numbers after
+    // "SD TK" / "Số dư TK" / "Số dư tài khoản" stay intact for receiving-STK verification).
+    private static final String FOLDED_BALANCE_NOT_HEADER =
+        "(?<!\\bbien[ \\t]{1,4}dong[ \\t]{1,4})(?<!\\bthay[ \\t]{1,4}doi[ \\t]{1,4})";
+    private static final String RAW_BALANCE_NOT_HEADER =
+        "(?<!\\bbi[eéèẻẽẹêếềểễệ]n[ \\t]{1,4}[dđ][oóòỏõọôốồổỗộ]ng[ \\t]{1,4})"
+            + "(?<!\\bthay[ \\t]{1,4}[dđ][oóòỏõọôốồổỗộ]i[ \\t]{1,4})";
+
     private static final Pattern FOLDED_BALANCE_PATTERN = Pattern.compile(
-        "(?i)(?:\\bso[ \\t]+du(?:[ \\t]+(?:kha[ \\t]+dung|hien[ \\t]+tai|cuoi[ \\t]+ky|cuoi|vi|tk|tai[ \\t]+khoan))?"
+        "(?i)(?:"
+            + "(?:" + FOLDED_BALANCE_NOT_HEADER
+            + "(?:\\bso[ \\t]+du(?:[ \\t]+(?:kha[ \\t]+dung|hien[ \\t]+tai|cuoi[ \\t]+ky|cuoi|vi))?(?![ \\t]+(?:tk|tai[ \\t]+khoan)\\b)"
             + "|\\b(?:avail(?:able)?[ \\t]+)?balance(?:[ \\t]+avail(?:able)?)?"
             + "|\\bsdkd|\\bsdck|\\bsdht|\\bsd(?![ \\t]*tk\\b))"
             + "[ \\t]*[:=]?[ \\t]*"
             + "[+-]?[ \\t]*(?:0(?:[.,]00)?(?![0-9])"
             + "|[1-9]\\d{0,2}(?:[.,]\\d{3})+(?:[.,]00)?"
-            + "|[1-9]\\d{0,8}(?![0-9]|[*xX\\u2022\\u25CF\\u00B7]|[ \\t]+(?:thay[ \\t]+doi|vua|tang|giam|cua\\b)|[ \\t]*[+-][ \\t]*\\d))"
+            + "|[1-9]\\d{0,8}(?![0-9]|[*xX\\u2022\\u25CF\\u00B7]|[ \\t]+(?:thay[ \\t]+doi|vua|tang|giam|cua|luc|ngay)\\b|[ \\t]*[+-][ \\t]*\\d))"
+            + "[ \\t]*(?:vnd|d\\b)?)"
+            + "|"
+            + "(?:" + FOLDED_BALANCE_NOT_HEADER
+            + "\\bso[ \\t]+du[ \\t]+(?:tk|tai[ \\t]+khoan)"
+            + "(?:"
+            + "[ \\t]*[:=][ \\t]*[+-]?[ \\t]*(?:0(?:[.,]00)?(?![0-9])"
+            + "|[1-9]\\d{0,2}(?:[.,]\\d{3})+(?:[.,]00)?"
+            + "|[1-9]\\d{0,8}(?![0-9]|[*xX\\u2022\\u25CF\\u00B7]|[ \\t]+(?:thay[ \\t]+doi|vua|tang|giam|cua|luc|ngay)\\b|[ \\t]*[+-][ \\t]*\\d))"
             + "[ \\t]*(?:vnd|d\\b)?"
+            + "|[ \\t]+[+-]?[ \\t]*(?:[1-9]\\d{0,2}(?:[.,]\\d{3})+(?:[.,]00)?[ \\t]*(?:vnd|d\\b)?"
+            + "|(?:0(?:[.,]00)?(?![0-9])|[1-9]\\d{0,8}(?![0-9]))[ \\t]*(?:vnd|d\\b))"
+            + "))"
+            + ")"
     );
 
     private static final Pattern RAW_BALANCE_PATTERN = Pattern.compile(
-        "(?iu)(?:\\bs[oóòỏõọôốồổỗộ][ \\t]+d[uúùủũụưứừửữự](?:[ \\t]+(?:kh[aáàảãạ][ \\t]+d[uúùủũụ]ng|hi[eéèẻẽẹêếềểễệ]n[ \\t]+t[aáàảãạ]i|cu[oóòỏõọôốồổỗộ]i(?:[ \\t]+k[yýỳỷỹỵ])?|v[iíìỉĩị]|tk|t[aáàảãạ]i[ \\t]+kho[aáàảãạ]n))?"
+        "(?iu)(?:"
+            + "(?:" + RAW_BALANCE_NOT_HEADER
+            + "(?:\\bs[oóòỏõọôốồổỗộ][ \\t]+d[uúùủũụưứừửữự](?:[ \\t]+(?:kh[aáàảãạ][ \\t]+d[uúùủũụ]ng|hi[eéèẻẽẹêếềểễệ]n[ \\t]+t[aáàảãạ]i|cu[oóòỏõọôốồổỗộ]i(?:[ \\t]+k[yýỳỷỹỵ])?|v[iíìỉĩị]))?(?![ \\t]+(?:tk|t[aáàảãạ]i[ \\t]+kho[aáàảãạ]n)\\b)"
             + "|\\b(?:avail(?:able)?[ \\t]+)?balance(?:[ \\t]+avail(?:able)?)?"
             + "|\\bsdkd|\\bsdck|\\bsdht|\\bsd(?![ \\t]*tk\\b))"
             + "[ \\t]*[:=]?[ \\t]*"
             + "[+-]?[ \\t]*(?:0(?:[.,]00)?(?![0-9])"
             + "|[1-9]\\d{0,2}(?:[.,]\\d{3})+(?:[.,]00)?"
-            + "|[1-9]\\d{0,8}(?![0-9]|[*xX\\u2022\\u25CF\\u00B7]|[ \\t]+(?:thay[ \\t]+[dđ][oóòỏõọôốồổỗộ]i|v[uúùủũụưứừửữự]a|t[aáàảãạăắằẳẵặ]ng|gi[aáàảãạ]m|c[uúùủũụ]a\\b)|[ \\t]*[+-][ \\t]*\\d))"
+            + "|[1-9]\\d{0,8}(?![0-9]|[*xX\\u2022\\u25CF\\u00B7]|[ \\t]+(?:thay[ \\t]+[dđ][oóòỏõọôốồổỗộ]i|v[uúùủũụưứừửữự]a|t[aáàảãạăắằẳẵặ]ng|gi[aáàảãạ]m|c[uúùủũụ]a|l[uúùủũụ]c|ng[aáàảãạ]y)\\b|[ \\t]*[+-][ \\t]*\\d))"
+            + "[ \\t]*(?:vn[dđ]|[dđ]\\b|\\u20AB)?)"
+            + "|"
+            + "(?:" + RAW_BALANCE_NOT_HEADER
+            + "\\bs[oóòỏõọôốồổỗộ][ \\t]+d[uúùủũụưứừửữự][ \\t]+(?:tk|t[aáàảãạ]i[ \\t]+kho[aáàảãạ]n)"
+            + "(?:"
+            + "[ \\t]*[:=][ \\t]*[+-]?[ \\t]*(?:0(?:[.,]00)?(?![0-9])"
+            + "|[1-9]\\d{0,2}(?:[.,]\\d{3})+(?:[.,]00)?"
+            + "|[1-9]\\d{0,8}(?![0-9]|[*xX\\u2022\\u25CF\\u00B7]|[ \\t]+(?:thay[ \\t]+[dđ][oóòỏõọôốồổỗộ]i|v[uúùủũụưứừửữự]a|t[aáàảãạăắằẳẵặ]ng|gi[aáàảãạ]m|c[uúùủũụ]a|l[uúùủũụ]c|ng[aáàảãạ]y)\\b|[ \\t]*[+-][ \\t]*\\d))"
             + "[ \\t]*(?:vn[dđ]|[dđ]\\b|\\u20AB)?"
+            + "|[ \\t]+[+-]?[ \\t]*(?:[1-9]\\d{0,2}(?:[.,]\\d{3})+(?:[.,]00)?[ \\t]*(?:vn[dđ]|[dđ]\\b|\\u20AB)?"
+            + "|(?:0(?:[.,]00)?(?![0-9])|[1-9]\\d{0,8}(?![0-9]))[ \\t]*(?:vn[dđ]|[dđ]\\b|\\u20AB))"
+            + "))"
+            + ")"
     );
 
     // Checking account phrase ("tài khoản thanh toán" / "tk thanh toán") must not falsely trigger debit rejection.
@@ -201,7 +236,7 @@ final class BankNotificationMatcher {
             + "(?:[ \\t]+(?:thanh[ \\t]+toan|nhan|tt|vcb|tcb|mb|mbbank|bidv|acb|vietinbank|vpbank|tpbank|sacombank|agribank|vib|ocb|msb|shb|hdbank|eximbank|cake|timo|spend[ \\t]+account|cua[ \\t]+quy[ \\t]+khach|cua[ \\t]+ban))?"
             + "(?:[ \\t]*:[ \\t]*(?:\\r?\\n[ \\t]*)?|[ \\t]*[#=-]?[ \\t]+)"
             + "(?:(\\d{0,8})[ \\t]*(?:[*xX\\u2022\\u25CF\\u00B7][ \\t]*){2,}(\\d{4,12})"
-            + "|(\\d{6,20}|\\d{3,4}(?:[ \\t\\-]\\d{2,6}){1,4}(?![ \\t]*(?:vnd|d\\b)|[,:/])))"
+            + "|(\\d{6,20}|\\d{3,4}(?:[ \\t\\-]\\d{2,6}){1,4})(?![ \\t]*(?:vnd|d\\b)|[.,:/]\\d))"
             + "(?![A-Za-z0-9])"
     );
     private static final Pattern STANDALONE_MASKED_ACCOUNT_PATTERN = Pattern.compile(
