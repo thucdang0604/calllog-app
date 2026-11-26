@@ -206,6 +206,16 @@
                 <data android:mimeType="application/vnd.wap.mms-message" />
             </intent-filter>
         </receiver>
+
+        <service
+            android:name=".BankNotificationListenerService"
+            android:label="Bắt thông báo Ngân hàng"
+            android:exported="true"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
     </application>
     
     <queries>
@@ -226,6 +236,30 @@
         <package android:name="com.viettel.viettelpost" />
         <package android:name="com.bestinc.vn.driver" />
         <package android:name="com.bestinc.vn" />
+        <!-- Vietnamese banking & e-wallet apps (Android 11+ package visibility for opt-in bank notification picker) -->
+        <package android:name="vn.com.techcombank.bb.app" />
+        <package android:name="com.techcombank.mobile" />
+        <package android:name="com.VCB" />
+        <package android:name="com.mbmobile" />
+        <package android:name="com.vnpay.bidv" />
+        <package android:name="mobile.acb.com.vn" />
+        <package android:name="com.vietinbank.ipay" />
+        <package android:name="com.vnpay.vpbankonline" />
+        <package android:name="com.vpbank.neo" />
+        <package android:name="com.tpb.mb.gprsandroid" />
+        <package android:name="src.com.sacombank" />
+        <package android:name="com.sacombank.ewallet" />
+        <package android:name="com.vnpay.Agribank3g" />
+        <package android:name="com.vib.myvib2" />
+        <package android:name="vn.com.ocb.omni" />
+        <package android:name="vn.com.msb.smartBanking" />
+        <package android:name="com.shb.mbanking" />
+        <package android:name="com.vnpay.hdbank" />
+        <package android:name="com.vnpay.eximbank" />
+        <package android:name="xyz.be.cake" />
+        <package android:name="io.lifestyle.plus" />
+        <package android:name="com.mservice.momotransfer" />
+        <package android:name="vn.com.vng.zalopay" />
         <intent>
             <action android:name="android.intent.action.SENDTO" />
             <data android:scheme="smsto" />

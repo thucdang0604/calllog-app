@@ -351,6 +351,18 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
             case "saveBankSmsMatchConfig":
                 saveBankSmsMatchConfig(call, result);
                 break;
+            case "isBankNotificationListenerEnabled":
+                isBankNotificationListenerEnabled(result);
+                break;
+            case "openNotificationListenerSettings":
+                openNotificationListenerSettings(result);
+                break;
+            case "getBankNotifMatchConfig":
+                getBankNotifMatchConfig(result);
+                break;
+            case "saveBankNotifMatchConfig":
+                saveBankNotifMatchConfig(call, result);
+                break;
             case "getFloatingOpacity":
                 getFloatingOpacity(result);
                 break;
@@ -945,7 +957,7 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                 JSONObject record = records.optJSONObject(index);
                 if (record == null) continue;
 
-                Map<String, Object> item = new HashMap<>(28);
+                Map<String, Object> item = new HashMap<>(32);
                 item.put("id", record.optString("id", ""));
                 item.put("phone", record.optString("phone", ""));
                 item.put("channel", record.optString("channel", "sms"));
@@ -971,6 +983,9 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                 item.put("bankMatchSnippet", record.optString("bankMatchSnippet", ""));
                 item.put("bankMatchAt", record.optLong("bankMatchAt", 0L));
                 item.put("bankMatchAmbiguous", record.optBoolean("bankMatchAmbiguous", false));
+                item.put("bankMatchSource", record.optString("bankMatchSource", ""));
+                item.put("bankMatchReason", record.optString("bankMatchReason", ""));
+                item.put("bankMatchAccountMatched", record.optBoolean("bankMatchAccountMatched", false));
                 output.add(item);
             }
             mainHandler.post(() -> result.success(output));
@@ -2054,6 +2069,88 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                 mainHandler.post(() -> result.success(saved));
             } catch (Exception e) {
                 mainHandler.post(() -> result.error("SAVE_BANK_SMS_CONFIG_FAILED", e.getMessage(), null));
+            }
+        });
+    }
+
+    private void isBankNotificationListenerEnabled(Result result) {
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(false);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                boolean enabled = BankNotificationListenerService.isListenerPermissionGranted(appContext);
+                mainHandler.post(() -> result.success(enabled));
+            } catch (Exception e) {
+                mainHandler.post(() -> result.success(false));
+            }
+        });
+    }
+
+    private void openNotificationListenerSettings(Result result) {
+        try {
+            Intent intent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
+            if (activity != null) {
+                activity.startActivity(intent);
+            } else if (context != null) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(intent);
+            } else {
+                result.success(false);
+                return;
+            }
+            result.success(true);
+        } catch (Exception error) {
+            Log.e("CallLogManagerPlugin", "Could not open notification listener settings", error);
+            result.success(false);
+        }
+    }
+
+    private void getBankNotifMatchConfig(Result result) {
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(PaymentTrackingStore.getBankNotifMatchConfig(null));
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                Map<String, Object> config = PaymentTrackingStore.getBankNotifMatchConfig(appContext);
+                mainHandler.post(() -> result.success(config));
+            } catch (Exception e) {
+                mainHandler.post(() -> result.error("GET_BANK_NOTIF_CONFIG_FAILED", e.getMessage(), null));
+            }
+        });
+    }
+
+    private void saveBankNotifMatchConfig(MethodCall call, Result result) {
+        final Boolean enabledArg = call.argument("enabled");
+        final boolean enabled = Boolean.TRUE.equals(enabledArg);
+        final Object rawPackages = call.argument("packages");
+        final List<String> packages = new ArrayList<>();
+        if (rawPackages instanceof List<?>) {
+            for (Object item : (List<?>) rawPackages) {
+                if (item != null) {
+                    packages.add(item.toString());
+                }
+            }
+        }
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(false);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                boolean saved = PaymentTrackingStore.saveBankNotifMatchConfig(
+                    appContext,
+                    enabled,
+                    rawPackages instanceof List<?> ? packages : null
+                );
+                mainHandler.post(() -> result.success(saved));
+            } catch (Exception e) {
+                mainHandler.post(() -> result.error("SAVE_BANK_NOTIF_CONFIG_FAILED", e.getMessage(), null));
             }
         });
     }

@@ -3,9 +3,11 @@ package com.example.call_log_manager;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
+import android.os.Build;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -36,10 +38,13 @@ final class PaymentTrackingStore {
     private static final String KEY_MIGRATED = "records_migrated_to_sqlite";
     private static final String KEY_BANK_SMS_MATCH_ENABLED = "bank_sms_match_enabled";
     private static final String KEY_BANK_SMS_MATCH_SENDERS = "bank_sms_match_senders";
+    private static final String KEY_BANK_NOTIF_MATCH_ENABLED = "bank_notif_match_enabled";
+    private static final String KEY_BANK_NOTIF_MATCH_PACKAGES = "bank_notif_match_packages";
     private static final int MAX_CUSTOM_BANK_SENDERS = 50;
     private static final int MAX_BANK_SENDER_LENGTH = 32;
+    private static final int MAX_BANK_NOTIF_PACKAGES = 50;
     private static final String DATABASE_NAME = "payment_tracking.db";
-    private static final int DB_VERSION = 3;
+    private static final int DB_VERSION = 4;
     private static final String TABLE = "records";
     private static final Pattern NON_DIGITS_PATTERN = Pattern.compile("\\D");
     private static final Pattern SHA256_HEX_PATTERN = Pattern.compile("^[0-9a-f]{64}$");
@@ -71,6 +76,9 @@ final class PaymentTrackingStore {
                 + "bank_match_snippet TEXT NOT NULL DEFAULT '', "
                 + "bank_match_at INTEGER NOT NULL DEFAULT 0, "
                 + "bank_match_ambiguous INTEGER NOT NULL DEFAULT 0, "
+                + "bank_match_source TEXT NOT NULL DEFAULT '', "
+                + "bank_match_reason TEXT NOT NULL DEFAULT '', "
+                + "bank_match_account_matched INTEGER NOT NULL DEFAULT 0, "
                 + "bill_sha256 TEXT NOT NULL DEFAULT '', "
                 + "bill_verified_at INTEGER NOT NULL DEFAULT 0, "
                 + "record_json TEXT NOT NULL)");
@@ -96,6 +104,11 @@ final class PaymentTrackingStore {
                 addColumnIfMissing(db, existingColumns, "bill_verified_at", "INTEGER NOT NULL DEFAULT 0");
                 db.execSQL("CREATE INDEX IF NOT EXISTS records_bill_sha256_idx ON " + TABLE
                     + " (bill_sha256)");
+            }
+            if (oldVersion < 4) {
+                addColumnIfMissing(db, existingColumns, "bank_match_source", "TEXT NOT NULL DEFAULT ''");
+                addColumnIfMissing(db, existingColumns, "bank_match_reason", "TEXT NOT NULL DEFAULT ''");
+                addColumnIfMissing(db, existingColumns, "bank_match_account_matched", "INTEGER NOT NULL DEFAULT 0");
             }
         }
 
@@ -427,6 +440,103 @@ final class PaymentTrackingStore {
                 targetRecord.put("bankMatchSnippet", credit.snippet);
                 targetRecord.put("bankMatchAt", effectiveAt);
                 targetRecord.put("bankMatchAmbiguous", match.multipleSameAmount);
+                targetRecord.put("bankMatchSource", "sms");
+                targetRecord.put("bankMatchReason", "");
+                targetRecord.put("bankMatchAccountMatched", false);
+                matched = putRecord(db, targetRecord, false) != -1;
+                if (matched) {
+                    db.setTransactionSuccessful();
+                }
+            } catch (JSONException ignored) {
+                return false;
+            } finally {
+                db.endTransaction();
+            }
+        }
+        if (matched) {
+            PaymentTrackingEventBus.notifyRecordsChanged();
+        }
+        return matched;
+    }
+
+    static boolean recordBankNotificationSuggestion(
+        Context context,
+        String packageName,
+        String title,
+        String text,
+        String bigText,
+        long receivedAt
+    ) {
+        if (context == null || !isBankNotifMatchEnabled(context)) return false;
+        Set<String> allowedPackages = getBankNotifMatchPackagesSet(context);
+        if (allowedPackages.isEmpty()) return false;
+
+        String driverAccountNumber = PaymentQrShareManager.getBankConfig(context).accountNumber;
+        BankNotificationMatcher.ParsedBankNotification parsed =
+            BankNotificationMatcher.parseBankNotification(
+                packageName,
+                title,
+                text,
+                bigText,
+                allowedPackages,
+                driverAccountNumber
+            );
+        if (parsed == null) return false;
+
+        final long effectiveAt = receivedAt > 0L ? receivedAt : System.currentTimeMillis();
+        final boolean matched;
+        synchronized (PaymentTrackingStore.class) {
+            SQLiteDatabase db = database(context);
+            List<BankNotificationMatcher.PendingCandidate> candidates = new ArrayList<>();
+            Map<String, JSONObject> recordsById = new LinkedHashMap<>();
+            try (Cursor cursor = db.query(
+                TABLE,
+                new String[] {"record_json"},
+                "status=? AND (channel=? OR sms_status=? OR sms_status=? OR sms_status=?)",
+                new String[] {STATUS_PENDING, "zalo", "sent", "simulated", ""},
+                null,
+                null,
+                "created_at ASC"
+            )) {
+                while (cursor.moveToNext()) {
+                    try {
+                        JSONObject record = new JSONObject(cursor.getString(0));
+                        String id = record.optString("id", "");
+                        if (id.isEmpty()) continue;
+                        recordsById.put(id, record);
+                        candidates.add(new BankNotificationMatcher.PendingCandidate(
+                            id,
+                            record.optString("orderCode", ""),
+                            record.optString("phone", ""),
+                            SmsReplyMatcher.parseVndAmountString(record.optString("amount", "")),
+                            record.optLong("sentAt", 0L),
+                            record.optLong("createdAt", 0L),
+                            record.optBoolean("bankMatchSuggested", false)
+                        ));
+                    } catch (JSONException ignored) {
+                        // Skip a corrupt row and continue matching the rest.
+                    }
+                }
+            }
+
+            BankNotificationMatcher.NotificationMatchResult match =
+                BankNotificationMatcher.matchNotificationToPending(parsed, candidates);
+            if (match == null) return false;
+            JSONObject targetRecord = recordsById.get(match.candidate.id);
+            if (targetRecord == null) return false;
+
+            db.beginTransaction();
+            try {
+                // Only set bank suggestion metadata; NEVER auto-mark status as received.
+                targetRecord.put("bankMatchSuggested", true);
+                targetRecord.put("bankMatchSender", parsed.bankName);
+                targetRecord.put("bankMatchAmount", parsed.formattedAmount);
+                targetRecord.put("bankMatchSnippet", parsed.snippet);
+                targetRecord.put("bankMatchAt", effectiveAt);
+                targetRecord.put("bankMatchAmbiguous", match.multipleSameAmount);
+                targetRecord.put("bankMatchSource", BankNotificationMatcher.SOURCE_NOTIFICATION);
+                targetRecord.put("bankMatchReason", match.matchReason);
+                targetRecord.put("bankMatchAccountMatched", match.accountMatched);
                 matched = putRecord(db, targetRecord, false) != -1;
                 if (matched) {
                     db.setTransactionSuccessful();
@@ -621,6 +731,138 @@ final class PaymentTrackingStore {
         return result;
     }
 
+    static boolean isBankNotifMatchEnabled(Context context) {
+        if (context == null) return false;
+        SharedPreferences prefs = context.getApplicationContext()
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        return prefs.getBoolean(KEY_BANK_NOTIF_MATCH_ENABLED, false);
+    }
+
+    static List<String> getBankNotifMatchPackages(Context context) {
+        if (context == null) {
+            return new ArrayList<>(BankNotificationMatcher.BANK_APP_CATALOG.keySet());
+        }
+        SharedPreferences prefs = context.getApplicationContext()
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String raw = prefs.getString(KEY_BANK_NOTIF_MATCH_PACKAGES, null);
+        if (raw == null) {
+            return new ArrayList<>(BankNotificationMatcher.BANK_APP_CATALOG.keySet());
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<String> parsed = new ArrayList<>();
+        if (trimmed.startsWith("[")) {
+            try {
+                JSONArray array = new JSONArray(trimmed);
+                for (int i = 0; i < array.length(); i++) {
+                    String item = array.optString(i, "").trim();
+                    if (!item.isEmpty()) {
+                        parsed.add(item);
+                    }
+                }
+                return sanitizeBankNotifPackages(context, parsed);
+            } catch (JSONException ignored) {
+                // Fall back to CSV split below.
+            }
+        }
+        for (String part : trimmed.split(",")) {
+            String item = part.trim();
+            if (!item.isEmpty()) {
+                parsed.add(item);
+            }
+        }
+        return sanitizeBankNotifPackages(context, parsed);
+    }
+
+    static Set<String> getBankNotifMatchPackagesSet(Context context) {
+        return new LinkedHashSet<>(getBankNotifMatchPackages(context));
+    }
+
+    static Map<String, Object> getBankNotifMatchConfig(Context context) {
+        Map<String, Object> config = new HashMap<>(8);
+        config.put("enabled", isBankNotifMatchEnabled(context));
+        config.put("listenerGranted", BankNotificationListenerService.isListenerPermissionGranted(context));
+        config.put("packages", getBankNotifMatchPackages(context));
+
+        PackageManager pm = context != null ? context.getApplicationContext().getPackageManager() : null;
+        List<Map<String, Object>> installedPresets = new ArrayList<>();
+        List<Map<String, Object>> uninstalledPresets = new ArrayList<>();
+        for (String pkg : BankNotificationMatcher.BANK_APP_CATALOG.keySet()) {
+            boolean installed = isPackageInstalled(pm, pkg);
+            Map<String, Object> item = new HashMap<>(4);
+            item.put("packageName", pkg);
+            item.put("name", BankNotificationMatcher.getPresetLabel(pkg));
+            item.put("installed", installed);
+            if (installed) {
+                installedPresets.add(item);
+            } else {
+                uninstalledPresets.add(item);
+            }
+        }
+        List<Map<String, Object>> presets = new ArrayList<>(installedPresets.size() + uninstalledPresets.size());
+        presets.addAll(installedPresets);
+        presets.addAll(uninstalledPresets);
+        config.put("presets", presets);
+
+        String configuredAccountNumber = context != null
+            ? PaymentQrShareManager.getBankConfig(context).accountNumber
+            : "";
+        config.put("configuredAccountNumber", configuredAccountNumber);
+        return config;
+    }
+
+    static boolean saveBankNotifMatchConfig(Context context, boolean enabled, List<String> packages) {
+        if (context == null) return false;
+        List<String> sanitized = packages == null
+            ? new ArrayList<>(BankNotificationMatcher.BANK_APP_CATALOG.keySet())
+            : sanitizeBankNotifPackages(context, packages);
+        JSONArray json = new JSONArray();
+        for (String pkg : sanitized) {
+            json.put(pkg);
+        }
+        SharedPreferences prefs = context.getApplicationContext()
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        return prefs.edit()
+            .putBoolean(KEY_BANK_NOTIF_MATCH_ENABLED, enabled)
+            .putString(KEY_BANK_NOTIF_MATCH_PACKAGES, json.toString())
+            .commit();
+    }
+
+    private static List<String> sanitizeBankNotifPackages(Context context, List<String> rawPackages) {
+        List<String> result = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        String ownPackage = context != null ? context.getPackageName() : "";
+        if (rawPackages == null) return result;
+        for (String raw : rawPackages) {
+            if (result.size() >= MAX_BANK_NOTIF_PACKAGES) break;
+            if (raw == null) continue;
+            String trimmed = raw.trim();
+            if (!BankNotificationMatcher.isValidPackageName(trimmed)) continue;
+            if (!ownPackage.isEmpty() && ownPackage.equals(trimmed)) continue;
+            if (!seen.add(trimmed)) continue;
+            result.add(trimmed);
+        }
+        return result;
+    }
+
+    private static boolean isPackageInstalled(PackageManager pm, String packageName) {
+        if (pm == null || packageName == null || packageName.isEmpty()) return false;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0));
+            } else {
+                pm.getPackageInfo(packageName, 0);
+            }
+            return true;
+        } catch (PackageManager.NameNotFoundException ignored) {
+            return false;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
     private static void clearBankSuggestionFields(JSONObject record) throws JSONException {
         record.put("bankMatchSuggested", false);
         record.put("bankMatchSender", "");
@@ -628,6 +870,9 @@ final class PaymentTrackingStore {
         record.put("bankMatchSnippet", "");
         record.put("bankMatchAt", 0L);
         record.put("bankMatchAmbiguous", false);
+        record.put("bankMatchSource", "");
+        record.put("bankMatchReason", "");
+        record.put("bankMatchAccountMatched", false);
     }
 
     static synchronized boolean setOrderCapture(Context context, String id, String orderCode, String imagePath, long capturedAt) {
@@ -1075,6 +1320,9 @@ final class PaymentTrackingStore {
         values.put("bank_match_snippet", record.optString("bankMatchSnippet", ""));
         values.put("bank_match_at", record.optLong("bankMatchAt", 0L));
         values.put("bank_match_ambiguous", record.optBoolean("bankMatchAmbiguous", false) ? 1 : 0);
+        values.put("bank_match_source", record.optString("bankMatchSource", ""));
+        values.put("bank_match_reason", record.optString("bankMatchReason", ""));
+        values.put("bank_match_account_matched", record.optBoolean("bankMatchAccountMatched", false) ? 1 : 0);
         values.put("bill_sha256", normalizeBillSha256(record.optString("billSha256", "")));
         values.put("bill_verified_at", record.optLong("billVerifiedAt", 0L));
         values.put("record_json", record.toString());
