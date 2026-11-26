@@ -9,6 +9,51 @@ import '../widgets/tab_guide_banner.dart';
 import 'payment_account_settings_screen.dart';
 
 final RegExp _nonDigitAmountRegExp = RegExp(r'[^0-9]');
+final RegExp _nonAlnumSenderRegExp = RegExp(r'[^A-Za-z0-9]');
+
+const List<String> kDefaultBankSmsSenders = <String>[
+  'Techcombank',
+  'Vietcombank',
+  'MBBank',
+  'BIDV',
+  'ACB',
+  'VietinBank',
+  'VPBank',
+  'TPBank',
+  'Sacombank',
+  'Agribank',
+  'VIB',
+  'OCB',
+  'MSB',
+  'SHB',
+  'HDBank',
+  'Eximbank',
+  'MoMo',
+  'ZaloPay',
+];
+
+String _normalizePaymentPhone(String phone) {
+  final digits = phone.replaceAll(_nonDigitAmountRegExp, '');
+  if (digits.startsWith('84') && digits.length >= 11) {
+    return '0${digits.substring(2)}';
+  }
+  return digits;
+}
+
+String _normalizeBankSenderId(String sender) {
+  return sender.trim().toUpperCase().replaceAll(_nonAlnumSenderRegExp, '');
+}
+
+bool _isPersonalPhoneSender(String sender) {
+  final trimmed = sender.trim();
+  if (trimmed.isEmpty || trimmed.startsWith('+')) return true;
+  final compact = trimmed.replaceAll(RegExp(r'[\s.\-()]'), '');
+  final allDigits = RegExp(r'^[0-9]+$').hasMatch(compact);
+  if (allDigits && (compact.length >= 7 || compact.startsWith('0'))) {
+    return true;
+  }
+  return false;
+}
 
 /// Parses a raw payment amount string (e.g. "155.000", "1,250,000 đ") into VND.
 /// Returns 0 for empty, negative, non-numeric, or overflowing strings.
@@ -594,6 +639,50 @@ class _PaymentReconciliationScreenState
     ).showSnackBar(const SnackBar(content: Text('Đã sao chép mã vận đơn.')));
   }
 
+  List<_PaymentRecord> _findSiblingPendingRecords(_PaymentRecord record) {
+    final normPhone = record.normalizedPhone;
+    if (normPhone.isEmpty) return const <_PaymentRecord>[];
+    return _records
+        .where(
+          (candidate) =>
+              candidate.id != record.id &&
+              candidate.isPending &&
+              candidate.isTrackable &&
+              candidate.normalizedPhone == normPhone,
+        )
+        .toList();
+  }
+
+  Future<void> _dismissBankSuggestion(_PaymentRecord record) async {
+    try {
+      final dismissed = await _channel.invokeMethod<bool>(
+        'dismissPaymentBankSuggestion',
+        {'id': record.id},
+      );
+      await _loadRecords(showLoading: false);
+      if (!mounted) return;
+      if (dismissed == true) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Đã bỏ qua gợi ý SMS ngân hàng.')),
+        );
+      }
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không bỏ qua được gợi ý SMS: $error')),
+      );
+    }
+  }
+
+  Future<void> _openBankSmsMatchSettings() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _BankSmsMatchSettingsSheet(channel: _channel),
+    );
+  }
+
   Future<void> _showRecordDetails(_PaymentRecord record) async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
@@ -604,6 +693,7 @@ class _PaymentReconciliationScreenState
             record.amountValue,
             fallback: record.amount,
           ),
+          initialSiblingPendingRecords: _findSiblingPendingRecords(record),
           updatesStream: _recordUpdatesController.stream,
         ),
       ),
@@ -832,23 +922,15 @@ class _PaymentReconciliationScreenState
 
   List<Widget> _buildActionControls(BuildContext context) {
     return [
-      PopupMenuButton<String>(
-        enabled: !_backupBusy,
-        tooltip: 'Tùy chọn mở rộng',
-        icon: const Icon(Icons.more_vert),
-        onSelected: (action) {
-          if (action == 'export') {
-            _handleBackup(false);
-          } else if (action == 'import') {
-            _handleBackup(true);
-          }
-        },
-        itemBuilder: (_) => const [
-          PopupMenuItem(value: 'export', child: Text('Xuất bản sao đối soát')),
-          PopupMenuItem(value: 'import', child: Text('Khôi phục từ bản sao')),
-        ],
+      IconButton(
+        key: const ValueKey('bank_sms_settings_button'),
+        visualDensity: VisualDensity.compact,
+        onPressed: _openBankSmsMatchSettings,
+        tooltip: 'Gợi ý SMS Banking',
+        icon: const Icon(Icons.mark_email_read_outlined),
       ),
       IconButton(
+        visualDensity: VisualDensity.compact,
         onPressed: () => Navigator.of(context).push<bool>(
           MaterialPageRoute<bool>(
             builder: (_) => const PaymentAccountSettingsScreen(),
@@ -858,9 +940,32 @@ class _PaymentReconciliationScreenState
         icon: const Icon(Icons.account_balance_outlined),
       ),
       IconButton(
+        visualDensity: VisualDensity.compact,
         onPressed: _loadRecords,
         tooltip: 'Làm mới',
         icon: const Icon(Icons.refresh),
+      ),
+      PopupMenuButton<String>(
+        enabled: !_backupBusy,
+        tooltip: 'Tùy chọn mở rộng',
+        icon: const Icon(Icons.more_vert),
+        onSelected: (action) {
+          if (action == 'bank_sms_match') {
+            _openBankSmsMatchSettings();
+          } else if (action == 'export') {
+            _handleBackup(false);
+          } else if (action == 'import') {
+            _handleBackup(true);
+          }
+        },
+        itemBuilder: (_) => const [
+          PopupMenuItem(
+            value: 'bank_sms_match',
+            child: Text('Gợi ý SMS Banking'),
+          ),
+          PopupMenuItem(value: 'export', child: Text('Xuất bản sao đối soát')),
+          PopupMenuItem(value: 'import', child: Text('Khôi phục từ bản sao')),
+        ],
       ),
     ];
   }
@@ -879,6 +984,8 @@ class _PaymentReconciliationScreenState
           const Expanded(
             child: Text(
               'Đối soát chuyển khoản',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold),
             ),
           ),
@@ -1631,16 +1738,8 @@ class _PaymentReconciliationScreenState
             ),
           )
         : _recordIcon(status, record.channel);
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      color: status == 'done'
-          ? Colors.green.shade50.withValues(alpha: 0.4)
-          : (record.channel == 'zalo'
-              ? Colors.blue.shade50
-              : record.smsStatus == 'simulated'
-                  ? Colors.deepOrange.shade50
-                  : (record.customerReplied ? Colors.lightBlue.shade50 : null)),
-      child: ListTile(
+    final showBankSuggestion = status == 'pending' && record.bankMatchSuggested;
+    final tile = ListTile(
         contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
         horizontalTitleGap: 10,
         onTap: () => _showRecordDetails(record),
@@ -1858,7 +1957,33 @@ class _PaymentReconciliationScreenState
             ),
           ],
         ),
-      ),
+      );
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      color: status == 'done'
+          ? Colors.green.shade50.withValues(alpha: 0.4)
+          : (record.channel == 'zalo'
+              ? Colors.blue.shade50
+              : record.smsStatus == 'simulated'
+                  ? Colors.deepOrange.shade50
+                  : (record.customerReplied ? Colors.lightBlue.shade50 : null)),
+      child: showBankSuggestion
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                tile,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                  child: _BankSuggestionBanner(
+                    record: record,
+                    compact: true,
+                    onConfirmReceived: () => _setReceived(record, true),
+                    onDismiss: () => _dismissBankSuggestion(record),
+                  ),
+                ),
+              ],
+            )
+          : tile,
     );
   }
 
@@ -1919,6 +2044,12 @@ class _PaymentRecord {
     required this.replyPhone,
     required this.replyMessage,
     required this.replyReceivedAt,
+    required this.bankMatchSuggested,
+    required this.bankMatchSender,
+    required this.bankMatchAmount,
+    required this.bankMatchSnippet,
+    required this.bankMatchAt,
+    required this.bankMatchAmbiguous,
   });
 
   final String id;
@@ -1932,6 +2063,12 @@ class _PaymentRecord {
   bool get isReceived => status == 'received';
   bool get isDone => status == 'done';
   bool get hasImage => imagePath.trim().isNotEmpty;
+  bool get isTrackable =>
+      channel == 'zalo' ||
+      smsStatus == 'sent' ||
+      smsStatus == 'simulated' ||
+      smsStatus.isEmpty;
+  String get normalizedPhone => _normalizePaymentPhone(phone);
   final String smsStatus;
   final String deliveryStatus;
   final int createdAt;
@@ -1946,6 +2083,20 @@ class _PaymentRecord {
   final String replyPhone;
   final String replyMessage;
   final int replyReceivedAt;
+  final bool bankMatchSuggested;
+  final String bankMatchSender;
+  final String bankMatchAmount;
+  final String bankMatchSnippet;
+  final int bankMatchAt;
+  final bool bankMatchAmbiguous;
+
+  String get formattedBankMatchAmount {
+    final parsed = parsePaymentAmountVnd(bankMatchAmount);
+    if (parsed > 0) return formatVndAmount(parsed);
+    final raw = bankMatchAmount.trim();
+    if (raw.isNotEmpty) return '$raw đ';
+    return amountValue > 0 ? formatVndAmount(amountValue) : '0 đ';
+  }
 
   int get sortTime => sentAt > 0 ? sentAt : createdAt;
 
@@ -1981,6 +2132,12 @@ class _PaymentRecord {
       replyPhone: map['replyPhone']?.toString() ?? '',
       replyMessage: map['replyMessage']?.toString() ?? '',
       replyReceivedAt: (map['replyReceivedAt'] as num?)?.toInt() ?? 0,
+      bankMatchSuggested: map['bankMatchSuggested'] == true,
+      bankMatchSender: map['bankMatchSender']?.toString() ?? '',
+      bankMatchAmount: map['bankMatchAmount']?.toString() ?? '',
+      bankMatchSnippet: map['bankMatchSnippet']?.toString() ?? '',
+      bankMatchAt: (map['bankMatchAt'] as num?)?.toInt() ?? 0,
+      bankMatchAmbiguous: map['bankMatchAmbiguous'] == true,
     );
   }
 }
@@ -1990,12 +2147,14 @@ class _PaymentRecordDetailsScreen extends StatefulWidget {
     required this.record,
     required this.channel,
     required this.amountText,
+    this.initialSiblingPendingRecords = const <_PaymentRecord>[],
     this.updatesStream,
   });
 
   final _PaymentRecord record;
   final MethodChannel channel;
   final String amountText;
+  final List<_PaymentRecord> initialSiblingPendingRecords;
   final Stream<void>? updatesStream;
 
   @override
@@ -2008,15 +2167,21 @@ class _PaymentRecordDetailsScreenState
     with WidgetsBindingObserver {
   bool _isSavingImage = false;
   bool _isLaunchingRecapture = false;
+  bool _isReassigningReply = false;
+  bool _isHandlingBankAction = false;
   bool _pendingRecaptureRefresh = false;
   StreamSubscription<void>? _updatesSubscription;
   int? _lastImageCacheWidth;
   late _PaymentRecord _record;
+  late List<_PaymentRecord> _siblingPendingRecords;
 
   @override
   void initState() {
     super.initState();
     _record = widget.record;
+    _siblingPendingRecords = List<_PaymentRecord>.of(
+      widget.initialSiblingPendingRecords,
+    );
     WidgetsBinding.instance.addObserver(this);
     _updatesSubscription = widget.updatesStream?.listen((_) {
       _refreshRecord();
@@ -2043,18 +2208,32 @@ class _PaymentRecordDetailsScreenState
       final records = await widget.channel.invokeListMethod<dynamic>(
         'getPaymentTrackingRecords',
       );
+      final parsedAll = (records ?? const <dynamic>[])
+          .whereType<Map<dynamic, dynamic>>()
+          .map((item) => _PaymentRecord.fromMap(item))
+          .toList()
+        ..sort((a, b) => b.sortTime.compareTo(a.sortTime));
       _PaymentRecord? match;
-      for (final item in records ?? const <dynamic>[]) {
-        if (item is Map<dynamic, dynamic>) {
-          final candidate = _PaymentRecord.fromMap(item);
-          if (candidate.id == _record.id) {
-            match = candidate;
-            break;
-          }
+      for (final candidate in parsedAll) {
+        if (candidate.id == _record.id) {
+          match = candidate;
+          break;
         }
       }
       final refreshedRecord = match;
       if (refreshedRecord != null && mounted) {
+        final normPhone = refreshedRecord.normalizedPhone;
+        final siblings = normPhone.isEmpty
+            ? const <_PaymentRecord>[]
+            : parsedAll
+                  .where(
+                    (candidate) =>
+                        candidate.id != refreshedRecord.id &&
+                        candidate.isPending &&
+                        candidate.isTrackable &&
+                        candidate.normalizedPhone == normPhone,
+                  )
+                  .toList();
         final oldPath = _record.imagePath;
         final newPath = refreshedRecord.imagePath;
         if (oldPath != newPath ||
@@ -2064,9 +2243,178 @@ class _PaymentRecordDetailsScreenState
             _evictCachedReceiptImage(newPath, cacheWidth: _lastImageCacheWidth);
           }
         }
-        setState(() => _record = refreshedRecord);
+        setState(() {
+          _record = refreshedRecord;
+          _siblingPendingRecords = siblings;
+        });
       }
     } catch (_) {}
+  }
+
+  Future<void> _confirmReceivedFromBankSuggestion() async {
+    if (_isHandlingBankAction) return;
+    setState(() => _isHandlingBankAction = true);
+    try {
+      await widget.channel.invokeMethod<bool>('setPaymentTrackingReceived', {
+        'id': _record.id,
+        'received': true,
+      });
+      await _refreshRecord();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Đã chuyển ${_record.phone} sang Đã nhận.')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không cập nhật được trạng thái: $error')),
+      );
+    } finally {
+      if (mounted) setState(() => _isHandlingBankAction = false);
+    }
+  }
+
+  Future<void> _dismissBankSuggestion() async {
+    if (_isHandlingBankAction) return;
+    setState(() => _isHandlingBankAction = true);
+    try {
+      await widget.channel.invokeMethod<bool>('dismissPaymentBankSuggestion', {
+        'id': _record.id,
+      });
+      await _refreshRecord();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Đã bỏ qua gợi ý SMS ngân hàng.')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không bỏ qua được gợi ý SMS: $error')),
+      );
+    } finally {
+      if (mounted) setState(() => _isHandlingBankAction = false);
+    }
+  }
+
+  Future<void> _reassignCustomerReply() async {
+    if (_isReassigningReply || _siblingPendingRecords.isEmpty) return;
+    final selected = await showModalBottomSheet<_PaymentRecord>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheetContext) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.72,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Chuyển phản hồi sang đơn khác',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => Navigator.of(sheetContext).pop(),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
+                Text(
+                  'Chọn đơn đang chờ cùng SĐT ${_record.phone}:',
+                  style: TextStyle(color: Colors.grey.shade700, fontSize: 13),
+                ),
+                const SizedBox(height: 10),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: _siblingPendingRecords.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (_, index) {
+                      final sibling = _siblingPendingRecords[index];
+                      final amountLabel = sibling.amountValue > 0
+                          ? formatVndAmount(sibling.amountValue)
+                          : (sibling.amount.trim().isEmpty
+                              ? '0 đ'
+                              : '${sibling.amount.trim()} đ');
+                      final codeLabel = sibling.orderCode.isEmpty
+                          ? 'Chưa quét mã đơn'
+                          : 'Mã đơn: ${sibling.orderCode}';
+                      return ListTile(
+                        key: ValueKey('reassign_target_${sibling.id}'),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 2,
+                        ),
+                        leading: CircleAvatar(
+                          backgroundColor: Colors.orange.shade50,
+                          child: Icon(
+                            sibling.channel == 'zalo'
+                                ? Icons.chat_bubble_outline
+                                : Icons.sms_outlined,
+                            color: Colors.orange.shade800,
+                            size: 18,
+                          ),
+                        ),
+                        title: Text(
+                          '$amountLabel · $codeLabel',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          '${sibling.channel == 'zalo' ? 'Zalo' : 'SMS'} · ${_formatPaymentTime(sibling.sortTime)}',
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => Navigator.of(sheetContext).pop(sibling),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (selected == null || !mounted) return;
+
+    setState(() => _isReassigningReply = true);
+    try {
+      final reassigned = await widget.channel.invokeMethod<bool>(
+        'reassignPaymentCustomerReply',
+        {'fromId': _record.id, 'toId': selected.id},
+      );
+      await _refreshRecord();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            reassigned == true
+                ? 'Đã chuyển phản hồi sang đơn ${selected.orderCode.isEmpty ? selected.phone : selected.orderCode}.'
+                : 'Không thể chuyển phản hồi sang đơn đã chọn.',
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không chuyển được phản hồi: $error')),
+      );
+    } finally {
+      if (mounted) setState(() => _isReassigningReply = false);
+    }
   }
 
   Future<void> _recapturePod() async {
@@ -2240,6 +2588,16 @@ class _PaymentRecordDetailsScreenState
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          if (record.isPending && record.bankMatchSuggested) ...[
+            _BankSuggestionBanner(
+              record: record,
+              compact: false,
+              busy: _isHandlingBankAction,
+              onConfirmReceived: _confirmReceivedFromBankSuggestion,
+              onDismiss: _dismissBankSuggestion,
+            ),
+            const SizedBox(height: 8),
+          ],
           Card(
             clipBehavior: Clip.antiAlias,
             child: !hasImage
@@ -2453,12 +2811,28 @@ class _PaymentRecordDetailsScreenState
                     Text(
                       record.channel == 'zalo'
                           ? 'CallLog không đọc được tin nhắn Zalo tự động. Nội dung này do người dùng ghi nhận; chưa xác nhận khách đã chuyển tiền.'
-                          : 'Đây là dấu hiệu khách đã nhắn lại, chưa xác nhận đã chuyển tiền. SMS không có mã đơn nên nếu số này có nhiều đơn đang chờ, tất cả đơn cùng số sẽ được làm nổi bật.',
+                          : 'Đây là dấu hiệu khách đã nhắn lại, chưa xác nhận đã chuyển tiền. Hệ thống tự ghép vào 1 đơn phù hợp nhất; nếu khách có nhiều đơn, bạn có thể chuyển phản hồi sang đơn đúng.',
                       style: TextStyle(
                         color: Colors.blueGrey.shade700,
                         fontSize: 12,
                       ),
                     ),
+                    if (_siblingPendingRecords.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          key: const ValueKey('reassign_customer_reply_button'),
+                          onPressed: _isReassigningReply
+                              ? null
+                              : _reassignCustomerReply,
+                          icon: const Icon(Icons.swap_horiz, size: 18),
+                          label: const Text(
+                            'Chuyển phản hồi sang đơn khác cùng SĐT',
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -2541,6 +2915,481 @@ class _PaymentRecordDetailsScreenState
                       : (record.isDone
                           ? 'Tải lại ảnh về thư viện'
                           : 'Tải ảnh POD về thư viện & Hoàn tất'),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _BankSuggestionBanner extends StatelessWidget {
+  const _BankSuggestionBanner({
+    required this.record,
+    required this.compact,
+    required this.onConfirmReceived,
+    required this.onDismiss,
+    this.busy = false,
+  });
+
+  final _PaymentRecord record;
+  final bool compact;
+  final VoidCallback onConfirmReceived;
+  final VoidCallback onDismiss;
+  final bool busy;
+
+  @override
+  Widget build(BuildContext context) {
+    final senderLabel = record.bankMatchSender.trim().isEmpty
+        ? 'Ngân hàng'
+        : record.bankMatchSender.trim();
+    final amountLabel = record.formattedBankMatchAmount;
+    final snippet = record.bankMatchSnippet.trim();
+
+    return Container(
+      key: ValueKey('bank_suggestion_banner_${record.id}'),
+      width: double.infinity,
+      padding: EdgeInsets.all(compact ? 10 : 12),
+      decoration: BoxDecoration(
+        color: Colors.green.shade50,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.green.shade300),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: Icon(
+                  Icons.mark_email_read_outlined,
+                  size: 18,
+                  color: Colors.green.shade800,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Gợi ý SMS $senderLabel: +$amountLabel khớp đơn',
+                  style: TextStyle(
+                    fontSize: compact ? 12.5 : 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.green.shade900,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (record.bankMatchAmbiguous) ...[
+            const SizedBox(height: 4),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.warning_amber_rounded,
+                  size: 15,
+                  color: Colors.orange.shade900,
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    'Có nhiều đơn cùng số tiền — kiểm tra kỹ',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.orange.shade900,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (snippet.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              snippet,
+              maxLines: compact ? 2 : 4,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                color: Colors.blueGrey.shade800,
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              FilledButton.icon(
+                key: ValueKey('bank_suggestion_confirm_${record.id}'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: Colors.green.shade700,
+                  foregroundColor: Colors.white,
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  textStyle: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                onPressed: busy ? null : onConfirmReceived,
+                icon: const Icon(Icons.check_circle_outline, size: 16),
+                label: const Text('Xác nhận Đã nhận'),
+              ),
+              TextButton(
+                key: ValueKey('bank_suggestion_dismiss_${record.id}'),
+                style: TextButton.styleFrom(
+                  foregroundColor: Colors.grey.shade800,
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  textStyle: const TextStyle(fontSize: 12),
+                ),
+                onPressed: busy ? null : onDismiss,
+                child: const Text('Bỏ qua'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BankSmsMatchSettingsSheet extends StatefulWidget {
+  const _BankSmsMatchSettingsSheet({required this.channel});
+
+  final MethodChannel channel;
+
+  @override
+  State<_BankSmsMatchSettingsSheet> createState() =>
+      _BankSmsMatchSettingsSheetState();
+}
+
+class _BankSmsMatchSettingsSheetState
+    extends State<_BankSmsMatchSettingsSheet> {
+  final TextEditingController _customSenderController = TextEditingController();
+  bool _loading = true;
+  bool _saving = false;
+  bool _enabled = false;
+  List<String> _presets = List<String>.of(kDefaultBankSmsSenders);
+  List<String> _selectedSenders = List<String>.of(kDefaultBankSmsSenders);
+  String? _inputError;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadConfig();
+  }
+
+  @override
+  void dispose() {
+    _customSenderController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadConfig() async {
+    try {
+      final raw = await widget.channel.invokeMapMethod<String, dynamic>(
+        'getBankSmsMatchConfig',
+      );
+      if (!mounted) return;
+      final enabled = raw?['enabled'] == true;
+      final presets = _parseStringList(raw?['presets']);
+      final senders = raw != null && raw.containsKey('senders')
+          ? _parseStringList(raw['senders'])
+          : List<String>.of(
+              presets.isEmpty ? kDefaultBankSmsSenders : presets,
+            );
+      setState(() {
+        _enabled = enabled;
+        _presets = presets.isEmpty
+            ? List<String>.of(kDefaultBankSmsSenders)
+            : presets;
+        _selectedSenders = senders;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _enabled = false;
+        _presets = List<String>.of(kDefaultBankSmsSenders);
+        _selectedSenders = List<String>.of(kDefaultBankSmsSenders);
+        _loading = false;
+      });
+    }
+  }
+
+  List<String> _parseStringList(Object? raw) {
+    if (raw is! List) return <String>[];
+    final out = <String>[];
+    for (final item in raw) {
+      final text = item?.toString().trim() ?? '';
+      if (text.isNotEmpty) out.add(text);
+    }
+    return out;
+  }
+
+  bool _isSenderSelected(String sender) {
+    final norm = _normalizeBankSenderId(sender);
+    return _selectedSenders.any((s) => _normalizeBankSenderId(s) == norm);
+  }
+
+  void _toggleSender(String sender, bool selected) {
+    final norm = _normalizeBankSenderId(sender);
+    setState(() {
+      _selectedSenders.removeWhere((s) => _normalizeBankSenderId(s) == norm);
+      if (selected) {
+        _selectedSenders.add(sender);
+      }
+    });
+  }
+
+  void _addCustomSender() {
+    final raw = _customSenderController.text.trim();
+    if (raw.isEmpty) {
+      setState(() => _inputError = 'Nhập tên đầu số ngân hàng muốn thêm.');
+      return;
+    }
+    if (_isPersonalPhoneSender(raw)) {
+      setState(
+        () => _inputError = 'Không dùng số điện thoại cá nhân để khớp SMS.',
+      );
+      return;
+    }
+    final norm = _normalizeBankSenderId(raw);
+    if (norm.length < 2) {
+      setState(() => _inputError = 'Tên ngân hàng phải có ít nhất 2 ký tự.');
+      return;
+    }
+    setState(() {
+      _inputError = null;
+      if (!_isSenderSelected(raw)) {
+        _selectedSenders.add(raw);
+      }
+      _customSenderController.clear();
+    });
+  }
+
+  Future<void> _saveConfig() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      await widget.channel.invokeMethod<bool>('saveBankSmsMatchConfig', {
+        'enabled': _enabled,
+        'senders': _selectedSenders,
+      });
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _enabled
+                ? 'Đã bật gợi ý khớp SMS Banking (${_selectedSenders.length} đầu số).'
+                : 'Đã tắt gợi ý khớp SMS Banking.',
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không lưu được cài đặt: $error')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final presetNorms = _presets.map(_normalizeBankSenderId).toSet();
+    final customSenders = _selectedSenders
+        .where((s) => !presetNorms.contains(_normalizeBankSenderId(s)))
+        .toList();
+    final allChipLabels = <String>[..._presets, ...customSenders];
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.mark_email_read_outlined,
+                    color: Colors.green.shade700,
+                  ),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Gợi ý SMS Banking',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            if (_loading)
+              const Padding(
+                padding: EdgeInsets.all(32),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SwitchListTile(
+                        key: const ValueKey('bank_sms_match_enabled_switch'),
+                        contentPadding: EdgeInsets.zero,
+                        value: _enabled,
+                        onChanged: (value) => setState(() => _enabled = value),
+                        title: const Text(
+                          'Tự động gợi ý khớp khi có SMS biến động số dư (+)',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.teal.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.teal.shade200),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              Icons.shield_outlined,
+                              size: 16,
+                              color: Colors.teal.shade800,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Xử lý 100% trên máy qua quyền nhận SMS sẵn có, không tự đánh dấu Đã nhận nếu bạn chưa xác nhận.',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.teal.shade900,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'Đầu số ngân hàng được phép (${_selectedSenders.length})',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: allChipLabels.map((sender) {
+                          final selected = _isSenderSelected(sender);
+                          return FilterChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(
+                              sender,
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            selected: selected,
+                            onSelected: (value) => _toggleSender(sender, value),
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              key: const ValueKey(
+                                'bank_sms_custom_sender_field',
+                              ),
+                              controller: _customSenderController,
+                              decoration: InputDecoration(
+                                isDense: true,
+                                labelText: 'Thêm đầu số ngân hàng khác',
+                                hintText: 'VD: Timo, Cake, LPBank',
+                                errorText: _inputError,
+                                border: const OutlineInputBorder(),
+                              ),
+                              onSubmitted: (_) => _addCustomSender(),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          OutlinedButton(
+                            key: const ValueKey('bank_sms_add_sender_button'),
+                            onPressed: _addCustomSender,
+                            child: const Text('Thêm'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: _saving
+                                  ? null
+                                  : () => Navigator.of(context).pop(),
+                              child: const Text('Hủy'),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: FilledButton(
+                              key: const ValueKey('bank_sms_save_button'),
+                              onPressed: _saving ? null : _saveConfig,
+                              child: Text(
+                                _saving ? 'Đang lưu...' : 'Lưu cài đặt',
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
           ],

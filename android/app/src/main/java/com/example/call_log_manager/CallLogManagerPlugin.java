@@ -279,6 +279,18 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
             case "setPaymentTrackingStatus":
                 setPaymentTrackingStatus(call, result);
                 break;
+            case "reassignPaymentCustomerReply":
+                reassignPaymentCustomerReply(call, result);
+                break;
+            case "dismissPaymentBankSuggestion":
+                dismissPaymentBankSuggestion(call, result);
+                break;
+            case "getBankSmsMatchConfig":
+                getBankSmsMatchConfig(result);
+                break;
+            case "saveBankSmsMatchConfig":
+                saveBankSmsMatchConfig(call, result);
+                break;
             case "getFloatingOpacity":
                 getFloatingOpacity(result);
                 break;
@@ -752,7 +764,7 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                 JSONObject record = records.optJSONObject(index);
                 if (record == null) continue;
 
-                Map<String, Object> item = new HashMap<>(20);
+                Map<String, Object> item = new HashMap<>(28);
                 item.put("id", record.optString("id", ""));
                 item.put("phone", record.optString("phone", ""));
                 item.put("channel", record.optString("channel", "sms"));
@@ -772,6 +784,12 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                 item.put("replyPhone", record.optString("replyPhone", ""));
                 item.put("replyMessage", record.optString("replyMessage", ""));
                 item.put("replyReceivedAt", record.optLong("replyReceivedAt", 0L));
+                item.put("bankMatchSuggested", record.optBoolean("bankMatchSuggested", false));
+                item.put("bankMatchSender", record.optString("bankMatchSender", ""));
+                item.put("bankMatchAmount", record.optString("bankMatchAmount", ""));
+                item.put("bankMatchSnippet", record.optString("bankMatchSnippet", ""));
+                item.put("bankMatchAt", record.optLong("bankMatchAt", 0L));
+                item.put("bankMatchAmbiguous", record.optBoolean("bankMatchAmbiguous", false));
                 output.add(item);
             }
             mainHandler.post(() -> result.success(output));
@@ -1345,6 +1363,106 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                 mainHandler.post(() -> result.success(success));
             } catch (Exception e) {
                 mainHandler.post(() -> result.error("SET_STATUS_FAILED", e.getMessage(), null));
+            }
+        });
+    }
+
+    private void reassignPaymentCustomerReply(MethodCall call, Result result) {
+        final String fromId = call.argument("fromId");
+        final String toId = call.argument("toId");
+        if (fromId == null || fromId.trim().isEmpty() || toId == null || toId.trim().isEmpty()) {
+            result.success(false);
+            return;
+        }
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(false);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                boolean reassigned = PaymentTrackingStore.reassignCustomerReply(appContext, fromId, toId);
+                if (reassigned) {
+                    FloatingWindowService.refreshPaymentQueueIfVisible();
+                }
+                mainHandler.post(() -> result.success(reassigned));
+            } catch (Exception e) {
+                mainHandler.post(() -> result.error("REASSIGN_REPLY_FAILED", e.getMessage(), null));
+            }
+        });
+    }
+
+    private void dismissPaymentBankSuggestion(MethodCall call, Result result) {
+        final String id = call.argument("id");
+        if (id == null || id.trim().isEmpty()) {
+            result.success(false);
+            return;
+        }
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(false);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                boolean dismissed = PaymentTrackingStore.dismissBankSuggestion(appContext, id);
+                if (dismissed) {
+                    FloatingWindowService.refreshPaymentQueueIfVisible();
+                }
+                mainHandler.post(() -> result.success(dismissed));
+            } catch (Exception e) {
+                mainHandler.post(() -> result.error("DISMISS_BANK_SUGGESTION_FAILED", e.getMessage(), null));
+            }
+        });
+    }
+
+    private void getBankSmsMatchConfig(Result result) {
+        final Context appContext = context;
+        if (appContext == null) {
+            Map<String, Object> fallback = new HashMap<>(4);
+            fallback.put("enabled", false);
+            fallback.put("senders", new ArrayList<>(SmsReplyMatcher.DEFAULT_BANK_SENDERS));
+            fallback.put("presets", new ArrayList<>(SmsReplyMatcher.DEFAULT_BANK_SENDERS));
+            result.success(fallback);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                Map<String, Object> config = PaymentTrackingStore.getBankSmsMatchConfig(appContext);
+                mainHandler.post(() -> result.success(config));
+            } catch (Exception e) {
+                mainHandler.post(() -> result.error("GET_BANK_SMS_CONFIG_FAILED", e.getMessage(), null));
+            }
+        });
+    }
+
+    private void saveBankSmsMatchConfig(MethodCall call, Result result) {
+        final Boolean enabledArg = call.argument("enabled");
+        final boolean enabled = Boolean.TRUE.equals(enabledArg);
+        final Object rawSenders = call.argument("senders");
+        final List<String> senders = new ArrayList<>();
+        if (rawSenders instanceof List<?>) {
+            for (Object item : (List<?>) rawSenders) {
+                if (item != null) {
+                    senders.add(item.toString());
+                }
+            }
+        }
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(false);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                boolean saved = PaymentTrackingStore.saveBankSmsMatchConfig(
+                    appContext,
+                    enabled,
+                    rawSenders instanceof List<?> ? senders : null
+                );
+                mainHandler.post(() -> result.success(saved));
+            } catch (Exception e) {
+                mainHandler.post(() -> result.error("SAVE_BANK_SMS_CONFIG_FAILED", e.getMessage(), null));
             }
         });
     }
