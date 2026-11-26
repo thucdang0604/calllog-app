@@ -22,8 +22,7 @@ function nextExpiry(existing, planId, now = Date.now()) {
   return start + plan.days * 24 * 60 * 60 * 1000;
 }
 
-function makeLicenseRecord(deviceId, planId, existing, source, transactionId = null) {
-  const now = Date.now();
+function makeLicenseRecord(deviceId, planId, existing, source, transactionId = null, now = Date.now()) {
   const effectivePlan = existing?.plan === 'PERM' && existing?.status === 'active' ? 'PERM' : planId;
   return {
     deviceId,
@@ -38,99 +37,142 @@ function makeLicenseRecord(deviceId, planId, existing, source, transactionId = n
   };
 }
 
+async function approvePendingOrderInTransaction(transaction, db, {
+  paymentCode,
+  approvedBy,
+  approvalMethod = 'dashboard',
+  provider = 'manual',
+  providerTransactionId = `manual-${paymentCode}`,
+  licenseSource = 'manual-payment',
+  transferAmount = null,
+  content = paymentCode,
+  accountNumber = '',
+  extraOrderFields = {},
+  extraTransactionFields = {},
+  extraAuditFields = {},
+  prefetched = {},
+  now = Date.now(),
+}) {
+  if (!isValidPaymentCode(paymentCode)) {
+    return { error: { status: 400, code: 'invalid-payment-code', message: 'Mã đơn thanh toán không hợp lệ.' } };
+  }
+
+  const orderRef = db.collection('orders').doc(paymentCode);
+  const transactionRef = db.collection('transactions').doc(providerTransactionId);
+  const auditRef = db.collection('auditLogs').doc();
+
+  const [orderSnapshot, transactionSnapshot] = await Promise.all([
+    prefetched.orderSnapshot ? Promise.resolve(prefetched.orderSnapshot) : transaction.get(orderRef),
+    prefetched.transactionSnapshot ? Promise.resolve(prefetched.transactionSnapshot) : transaction.get(transactionRef),
+  ]);
+  if (!orderSnapshot.exists) {
+    return { error: { status: 404, code: 'order-not-found', message: 'Không tìm thấy đơn thanh toán.' } };
+  }
+
+  const order = orderSnapshot.data();
+  if (order.status === 'paid') {
+    return {
+      alreadyPaid: true,
+      deviceId: order.deviceId,
+      plan: order.plan,
+      amount: order.amount,
+      telegramChatId: String(order.telegramChatId || ''),
+    };
+  }
+  if (order.status !== 'pending') {
+    return { error: { status: 409, code: 'order-not-pending', message: 'Đơn này không còn ở trạng thái chờ duyệt.' } };
+  }
+  if (transactionSnapshot.exists) {
+    return { error: { status: 409, code: 'transaction-exists', message: 'Đơn đã có giao dịch ghi nhận, hãy tải lại dữ liệu.' } };
+  }
+
+  const licenseRef = db.collection('licenses').doc(order.deviceId);
+  const licenseSnapshot = prefetched.licenseSnapshot || await transaction.get(licenseRef);
+  const existingLicense = licenseSnapshot.exists ? licenseSnapshot.data() : null;
+  if (hasActivePermanentLicense(existingLicense, now)) {
+    return {
+      error: {
+        status: 409,
+        code: 'permanent-license',
+        message: 'Thiết bị đã có bản quyền vĩnh viễn; hãy kiểm tra khoản chuyển trước khi xử lý đơn này.',
+      },
+    };
+  }
+  const licenseRecord = makeLicenseRecord(
+    order.deviceId,
+    order.plan,
+    existingLicense,
+    licenseSource,
+    providerTransactionId,
+    now,
+  );
+
+  transaction.update(orderRef, {
+    status: 'paid',
+    paidAt: FieldValue.serverTimestamp(),
+    approvedAt: FieldValue.serverTimestamp(),
+    approvedBy,
+    approvalMethod,
+    updatedAt: FieldValue.serverTimestamp(),
+    ...extraOrderFields,
+  });
+  transaction.set(licenseRef, licenseRecord);
+  transaction.create(transactionRef, {
+    provider,
+    providerTransactionId,
+    paymentCode,
+    deviceId: order.deviceId,
+    plan: order.plan,
+    accountNumber: String(accountNumber || order.accountNumber || '').replace(/\D/g, ''),
+    transferType: 'in',
+    transferAmount: transferAmount == null ? order.amount : transferAmount,
+    content,
+    status: 'matched',
+    approvedBy,
+    approvalMethod,
+    receivedAt: FieldValue.serverTimestamp(),
+    ...extraTransactionFields,
+  });
+  transaction.create(auditRef, {
+    adminEmail: approvedBy,
+    action: 'approve-payment',
+    approvalMethod,
+    paymentCode,
+    deviceId: order.deviceId,
+    plan: order.plan,
+    amount: order.amount,
+    createdAt: FieldValue.serverTimestamp(),
+    ...extraAuditFields,
+  });
+  return {
+    alreadyPaid: false,
+    deviceId: order.deviceId,
+    plan: order.plan,
+    amount: order.amount,
+    license: licenseRecord,
+    telegramChatId: String(order.telegramChatId || ''),
+  };
+}
+
 async function approvePendingOrder(db, paymentCode, approvedBy, approvalMethod = 'dashboard') {
   if (!isValidPaymentCode(paymentCode)) {
     return { error: { status: 400, message: 'Mã đơn thanh toán không hợp lệ.' } };
   }
 
-  const orderRef = db.collection('orders').doc(paymentCode);
-  const manualTransactionId = `manual-${paymentCode}`;
-  const transactionRef = db.collection('transactions').doc(manualTransactionId);
-  const auditRef = db.collection('auditLogs').doc();
-
-  return db.runTransaction(async (transaction) => {
-    const [orderSnapshot, transactionSnapshot] = await Promise.all([
-      transaction.get(orderRef),
-      transaction.get(transactionRef),
-    ]);
-    if (!orderSnapshot.exists) {
-      return { error: { status: 404, message: 'Không tìm thấy đơn thanh toán.' } };
-    }
-
-    const order = orderSnapshot.data();
-    if (order.status === 'paid') {
-      return {
-        alreadyPaid: true,
-        deviceId: order.deviceId,
-        plan: order.plan,
-        amount: order.amount,
-        telegramChatId: String(order.telegramChatId || ''),
-      };
-    }
-    if (order.status !== 'pending') {
-      return { error: { status: 409, message: 'Đơn này không còn ở trạng thái chờ duyệt.' } };
-    }
-    if (transactionSnapshot.exists) {
-      return { error: { status: 409, message: 'Đơn đã có giao dịch ghi nhận, hãy tải lại dữ liệu.' } };
-    }
-
-    const licenseRef = db.collection('licenses').doc(order.deviceId);
-    const licenseSnapshot = await transaction.get(licenseRef);
-    const existingLicense = licenseSnapshot.exists ? licenseSnapshot.data() : null;
-    if (hasActivePermanentLicense(existingLicense)) {
-      return { error: { status: 409, message: 'Thiết bị đã có bản quyền vĩnh viễn; hãy kiểm tra khoản chuyển trước khi xử lý đơn này.' } };
-    }
-    const licenseRecord = makeLicenseRecord(
-      order.deviceId,
-      order.plan,
-      existingLicense,
-      'manual-payment',
-      manualTransactionId,
-    );
-
-    transaction.update(orderRef, {
-      status: 'paid',
-      paidAt: FieldValue.serverTimestamp(),
-      approvedAt: FieldValue.serverTimestamp(),
-      approvedBy,
-      approvalMethod,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    transaction.set(licenseRef, licenseRecord);
-    transaction.create(transactionRef, {
-      provider: 'manual',
-      providerTransactionId: manualTransactionId,
-      paymentCode,
-      deviceId: order.deviceId,
-      plan: order.plan,
-      accountNumber: String(order.accountNumber || '').replace(/\D/g, ''),
-      transferType: 'in',
-      transferAmount: order.amount,
-      content: paymentCode,
-      status: 'matched',
-      approvedBy,
-      approvalMethod,
-      receivedAt: FieldValue.serverTimestamp(),
-    });
-    transaction.create(auditRef, {
-      adminEmail: approvedBy,
-      action: 'approve-payment',
-      approvalMethod,
-      paymentCode,
-      deviceId: order.deviceId,
-      plan: order.plan,
-      amount: order.amount,
-      createdAt: FieldValue.serverTimestamp(),
-    });
-    return {
-      alreadyPaid: false,
-      deviceId: order.deviceId,
-      plan: order.plan,
-      amount: order.amount,
-      license: licenseRecord,
-      telegramChatId: String(order.telegramChatId || ''),
-    };
-  });
+  return db.runTransaction((transaction) => approvePendingOrderInTransaction(transaction, db, {
+    paymentCode,
+    approvedBy,
+    approvalMethod,
+    provider: 'manual',
+    providerTransactionId: `manual-${paymentCode}`,
+    licenseSource: 'manual-payment',
+  }));
 }
 
-module.exports = { PLANS, approvePendingOrder, makeLicenseRecord, planDetails };
+module.exports = {
+  PLANS,
+  approvePendingOrder,
+  approvePendingOrderInTransaction,
+  makeLicenseRecord,
+  planDetails,
+};

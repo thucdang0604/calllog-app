@@ -13,6 +13,14 @@ const { PLANS, approvePendingOrder, makeLicenseRecord, planDetails } = require('
 const { readAdminPage: queryAdminPage, listPendingTelegramOrders: queryPendingTelegramOrders } = require('./admin_queries');
 const { createInstanceRateLimiter, createKeyedRateLimiter, trustedClientIp } = require('./rate_limiter');
 const { consumeTrialUsage, syncTrialUsage } = require('./trial_usage');
+const {
+  handleTransferCallbackQuery,
+  handleTransferTelegramMessage,
+} = require('./device_transfer');
+const {
+  createSePayWebhookHandlers,
+  getSePayWebhookSecret,
+} = require('./sepay_webhook');
 
 admin.initializeApp();
 
@@ -36,6 +44,26 @@ app.use(express.json({ limit: '64kb' }));
 const telegramApp = express();
 telegramApp.disable('x-powered-by');
 telegramApp.use(express.json({ limit: '64kb' }));
+
+const sepayWebhookKeyedRateLimiter = createKeyedRateLimiter(60, 60_000, trustedClientIp);
+const sepayWebhookInstanceRateLimiter = createInstanceRateLimiter(120, 60_000);
+// Opt-in SePay bank webhook: mounted before global API limiters so disabled (503) and auth (401) run first.
+app.post(
+  '/api/webhook/sepay',
+  ...createSePayWebhookHandlers({
+    db,
+    getSecret: getSePayWebhookSecret,
+    rateLimiter: (req, res, next) => sepayWebhookKeyedRateLimiter(
+      req,
+      res,
+      () => sepayWebhookInstanceRateLimiter(req, res, next),
+    ),
+    onApproved: async (result) => {
+      if (!String(process.env.NVPTTT_TELEGRAM_BOT_TOKEN || '').trim()) return;
+      await sendTelegramActivationNotice(result.body.paymentCode, result.telegramChatId);
+    },
+  }),
+);
 
 app.use(createKeyedRateLimiter(
   120,
@@ -348,9 +376,32 @@ async function callTelegram(method, payload) {
   return result.result;
 }
 
-async function sendTelegramMessage(chatId, text) {
-  return callTelegram('sendMessage', { chat_id: chatId, text });
+async function sendTelegramMessage(chatId, text, extra = {}) {
+  return callTelegram('sendMessage', { chat_id: chatId, text, ...extra });
 }
+
+async function answerTelegramCallbackQuery(callbackQueryId, text = '', showAlert = false) {
+  return callTelegram('answerCallbackQuery', {
+    callback_query_id: callbackQueryId,
+    text,
+    show_alert: showAlert,
+  });
+}
+
+async function editTelegramMessageText(chatId, messageId, text, extra = {}) {
+  return callTelegram('editMessageText', {
+    chat_id: chatId,
+    message_id: messageId,
+    text,
+    ...extra,
+  });
+}
+
+const telegramClient = {
+  sendMessage: sendTelegramMessage,
+  answerCallbackQuery: answerTelegramCallbackQuery,
+  editMessageText: editTelegramMessageText,
+};
 
 function telegramWebhookSecretIsValid(req) {
   const expected = TELEGRAM_WEBHOOK_SECRET.value().trim();
@@ -411,6 +462,18 @@ async function sendTelegramActivationNotice(paymentCode, chatId) {
 }
 
 async function handleTelegramUpdate(update) {
+  const adminUserId = TELEGRAM_ADMIN_USER_ID.value().trim();
+
+  if (update?.callback_query) {
+    await handleTransferCallbackQuery({
+      db,
+      callbackQuery: update.callback_query,
+      adminUserId,
+      telegram: telegramClient,
+    });
+    return;
+  }
+
   const message = update?.message;
   if (!message?.chat || message.chat.type !== 'private') return;
   const chatId = String(message.chat.id);
@@ -423,8 +486,16 @@ async function handleTelegramUpdate(update) {
     return;
   }
 
-  const adminUserId = TELEGRAM_ADMIN_USER_ID.value().trim();
   const isAdmin = adminUserId !== '' && adminUserId !== '0' && userId === adminUserId;
+  const handledTransfer = await handleTransferTelegramMessage({
+    db,
+    message,
+    adminUserId,
+    isAdmin,
+    telegram: telegramClient,
+  });
+  if (handledTransfer) return;
+
   const command = text.match(/^\/(\w+)(?:@\w+)?(?:\s+([A-Z0-9_-]+))?/i);
   const commandName = command?.[1]?.toLowerCase() || '';
   const commandArgument = String(command?.[2] || '').toUpperCase();
@@ -494,7 +565,18 @@ async function handleTelegramUpdate(update) {
   }
 
   if (isAdmin && commandName === 'trogiup') {
-    await sendTelegramMessage(chatId, 'Lệnh quản lý:\n/choxacnhan — xem đơn chờ\n/duyet MÃ_ĐƠN — chỉ dùng sau khi đã thấy tiền vào tài khoản\n/gui MÃ_ĐƠN — gửi lại thông báo đã duyệt');
+    await sendTelegramMessage(
+      chatId,
+      [
+        'Lệnh quản lý:',
+        '/choxacnhan — xem đơn chờ',
+        '/duyet MÃ_ĐƠN — chỉ dùng sau khi đã thấy tiền vào tài khoản',
+        '/gui MÃ_ĐƠN — gửi lại thông báo đã duyệt',
+        '/chuyenmay_cho — xem yêu cầu chuyển máy đang chờ',
+        '/duyetchuyen MÃ_YC — duyệt chuyển máy',
+        '/tuchoichuyen MÃ_YC — từ chối chuyển máy',
+      ].join('\n'),
+    );
     return;
   }
 
