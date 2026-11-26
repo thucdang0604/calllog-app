@@ -196,13 +196,17 @@ final class CarrierAppLauncher {
         if (!customPackage.isEmpty() && !CarrierProfileMatcher.isValidPackageName(customPackage)) {
             customPackage = "";
         }
-        if (customPackage.isEmpty()) {
-            if (CarrierProfileMatcher.CARRIER_CUSTOM.equals(primaryId)) {
-                primaryId = CarrierProfileMatcher.DEFAULT_PRIMARY_CARRIER;
-            }
-            secondaryIds.remove(CarrierProfileMatcher.CARRIER_CUSTOM);
+        if (customPackage.isEmpty() && CarrierProfileMatcher.CARRIER_CUSTOM.equals(primaryId)) {
+            primaryId = CarrierProfileMatcher.DEFAULT_PRIMARY_CARRIER;
         }
-        return saveConfig(context, primaryId, secondaryIds, customPackage);
+        Set<String> normalizedSecondary = CarrierProfileMatcher.normalizeSecondaryCarrierIds(
+            primaryId,
+            secondaryIds
+        );
+        if (customPackage.isEmpty()) {
+            normalizedSecondary.remove(CarrierProfileMatcher.CARRIER_CUSTOM);
+        }
+        return saveConfig(context, primaryId, new ArrayList<>(normalizedSecondary), customPackage);
     }
 
     static boolean open(Context context, String orderCode) {

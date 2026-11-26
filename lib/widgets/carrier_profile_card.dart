@@ -228,7 +228,7 @@ class _CarrierProfileCardState extends State<CarrierProfileCard> {
   Future<void> _saveConfig() async {
     if (_isSaving) return;
     final customPkg = _customPackageController.text.trim();
-    if (_isCustomEnabled || customPkg.isNotEmpty) {
+    if (_isCustomEnabled) {
       if (!CarrierProfileConfig.isValidCustomPackage(customPkg)) {
         setState(() {
           _customPackageError =

@@ -746,11 +746,23 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
     ]);
 
     try {
-      await _mainChannel.invokeMethod<bool>('saveSmsRoutePresets', {
-        'presets': nextPresets.map((p) => p.toJson()).toList(),
-        'activeId': newId,
-      });
+      final saved = await _mainChannel.invokeMethod<bool>(
+        'saveSmsRoutePresets',
+        {
+          'presets': nextPresets.map((p) => p.toJson()).toList(),
+          'activeId': newId,
+        },
+      );
       if (!mounted) return;
+      if (saved == false) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('❌ Không lưu được bộ mẫu tuyến mới.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
       final currentTemplate = _smsTemplateController.text;
       final effectiveTemplate =
           newPreset.smsTemplate.trim().isNotEmpty ||
@@ -808,11 +820,23 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
         orElse: () => remaining.first,
       );
       try {
-        await _mainChannel.invokeMethod<bool>('saveSmsRoutePresets', {
-          'presets': remaining.map((p) => p.toJson()).toList(),
-          'activeId': fallbackTarget.id,
-        });
+        final saved = await _mainChannel.invokeMethod<bool>(
+          'saveSmsRoutePresets',
+          {
+            'presets': remaining.map((p) => p.toJson()).toList(),
+            'activeId': fallbackTarget.id,
+          },
+        );
         if (!mounted) return;
+        if (saved == false) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('❌ Không xóa được bộ mẫu tuyến.'),
+              backgroundColor: Colors.red,
+            ),
+          );
+          return;
+        }
         setState(() {
           _routePresets = List<SmsRoutePreset>.unmodifiable(remaining);
         });
@@ -837,11 +861,23 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
       ),
     );
     try {
-      await _mainChannel.invokeMethod<bool>('saveSmsRoutePresets', {
-        'presets': updatedPresets.map((p) => p.toJson()).toList(),
-        'activeId': _activeRoutePresetId,
-      });
+      final saved = await _mainChannel.invokeMethod<bool>(
+        'saveSmsRoutePresets',
+        {
+          'presets': updatedPresets.map((p) => p.toJson()).toList(),
+          'activeId': _activeRoutePresetId,
+        },
+      );
       if (!mounted) return;
+      if (saved == false) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('❌ Không đổi tên được bộ mẫu tuyến.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
       setState(() {
         _routePresets = updatedPresets;
       });

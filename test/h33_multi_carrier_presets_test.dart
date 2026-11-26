@@ -605,6 +605,80 @@ void main() {
     );
 
     testWidgets(
+      'typing an invalid custom package then switching back to built-in carrier still saves cleanly',
+      (tester) async {
+        await _useCompactPhoneView(tester, size: const Size(360, 760));
+
+        final calls = <MethodCall>[];
+        _messenger.setMockMethodCallHandler(_mainChannel, (call) async {
+          calls.add(call);
+          switch (call.method) {
+            case 'getCarrierProfileConfig':
+              return <String, dynamic>{
+                'primaryId': 'ghn',
+                'secondaryIds': <String>[],
+                'customPackage': '',
+                'carriers': CarrierProfileConfig.builtInDefaults()
+                    .map(
+                      (c) => {
+                        'id': c.id,
+                        'name': c.name,
+                        'installed': c.id == 'ghn',
+                      },
+                    )
+                    .toList(),
+              };
+            case 'saveCarrierProfileConfig':
+              return true;
+            default:
+              return null;
+          }
+        });
+
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(child: CarrierProfileCard()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Select custom primary, type an invalid package, then switch back to SPX (built-in)
+        await tester.tap(find.byKey(const ValueKey('carrier_primary_custom')));
+        await tester.pumpAndSettle();
+        final customField = find.byKey(
+          const ValueKey('carrier_custom_package_field'),
+        );
+        await tester.ensureVisible(customField);
+        await tester.enterText(customField, 'bad pkg!');
+
+        final spxChip = find.byKey(const ValueKey('carrier_primary_spx'));
+        await tester.ensureVisible(spxChip);
+        await tester.tap(spxChip);
+        await tester.pumpAndSettle();
+        expect(customField, findsNothing);
+
+        // Save must NOT be silently blocked by the hidden invalid custom package text
+        final saveBtn = find.byKey(const ValueKey('carrier_profile_save_btn'));
+        await tester.ensureVisible(saveBtn);
+        await tester.tap(saveBtn);
+        await tester.pumpAndSettle();
+
+        final saveCall = calls.lastWhere(
+          (c) => c.method == 'saveCarrierProfileConfig',
+        );
+        expect(saveCall.arguments, {
+          'primaryId': 'spx',
+          'secondaryIds': <String>[],
+          'customPackage': '',
+        });
+        expect(find.text('✅ Đã lưu hồ sơ đa hãng vận chuyển!'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
       'HomeUtilitiesTab with CarrierProfileCard renders with 0 overflow at 360x640 + 280dp keyboard',
       (tester) async {
         await _useCompactPhoneView(tester, size: const Size(360, 640));
