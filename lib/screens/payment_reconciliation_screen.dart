@@ -4,6 +4,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../models/call_recording_item.dart';
+import '../services/call_recording_service.dart';
 import '../widgets/bill_verify_sheet.dart';
 import '../widgets/full_backup_dialogs.dart';
 import '../widgets/pinned_sliver_header.dart';
@@ -125,10 +127,12 @@ class PaymentReconciliationScreen extends StatefulWidget {
     super.key,
     this.embedded = false,
     this.onBackupRestored,
+    this.initialSearchQuery,
   });
 
   final bool embedded;
   final VoidCallback? onBackupRestored;
+  final String? initialSearchQuery;
 
   @override
   State<PaymentReconciliationScreen> createState() =>
@@ -151,6 +155,7 @@ class _PaymentReconciliationScreenState
   final StreamController<void> _recordUpdatesController =
       StreamController<void>.broadcast();
   bool _pendingRecaptureRefresh = false;
+  bool _didApplyInitialTabJump = false;
   bool _isLoading = true;
   bool _backupBusy = false;
   bool _billVerifyBusy = false;
@@ -263,6 +268,10 @@ class _PaymentReconciliationScreenState
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _tabController = TabController(length: 3, vsync: this);
+    final initialQuery = widget.initialSearchQuery?.trim();
+    if (initialQuery != null && initialQuery.isNotEmpty) {
+      _searchController.text = initialQuery;
+    }
     _loadRecords();
     _paymentEventsSubscription = _paymentEvents.receiveBroadcastStream().listen(
       (_) {
@@ -339,6 +348,19 @@ class _PaymentReconciliationScreenState
         _records = records;
         _isLoading = false;
         _error = null;
+        if (!_didApplyInitialTabJump &&
+            widget.initialSearchQuery != null &&
+            widget.initialSearchQuery!.trim().isNotEmpty) {
+          _didApplyInitialTabJump = true;
+          final partitioned = _partitionFilteredRecords();
+          if (partitioned.pending.isEmpty) {
+            if (partitioned.received.isNotEmpty) {
+              _tabController.index = 1;
+            } else if (partitioned.done.isNotEmpty) {
+              _tabController.index = 2;
+            }
+          }
+        }
       });
     } catch (error) {
       if (!mounted) return;
@@ -2223,7 +2245,14 @@ class _PaymentRecordDetailsScreenState
   bool _isReassigningReply = false;
   bool _isHandlingBankAction = false;
   bool _pendingRecaptureRefresh = false;
+  bool _isLoadingRecordings = true;
+  bool _isSyncingRecordings = false;
+  bool _startedPlaybackHere = false;
   StreamSubscription<void>? _updatesSubscription;
+  StreamSubscription<CallRecordingEvent>? _recordingEventsSubscription;
+  final ValueNotifier<CallPlaybackState> _playbackStateNotifier =
+      ValueNotifier<CallPlaybackState>(const CallPlaybackState.idle());
+  List<CallRecordingItem> _matchingRecordings = const <CallRecordingItem>[];
   int? _lastImageCacheWidth;
   late _PaymentRecord _record;
   late List<_PaymentRecord> _siblingPendingRecords;
@@ -2239,13 +2268,132 @@ class _PaymentRecordDetailsScreenState
     _updatesSubscription = widget.updatesStream?.listen((_) {
       _refreshRecord();
     });
+    _recordingEventsSubscription = CallRecordingService.events.listen(
+      _handleRecordingEvent,
+      onError: (_) {},
+    );
+    unawaited(_loadMatchingRecordings());
+    unawaited(_loadInitialPlaybackState());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _updatesSubscription?.cancel();
+    _recordingEventsSubscription?.cancel();
+    if (_startedPlaybackHere && _playbackStateNotifier.value.isActive) {
+      unawaited(
+        CallRecordingService.stop().catchError(
+          (_) => const CallPlaybackState.idle(),
+        ),
+      );
+    }
+    _playbackStateNotifier.dispose();
     super.dispose();
+  }
+
+  void _handleRecordingEvent(CallRecordingEvent event) {
+    if (!mounted) return;
+    if (event.type == 'playback' && event.playbackState != null) {
+      _playbackStateNotifier.value = event.playbackState!;
+    } else if (event.type == 'recordings_updated') {
+      unawaited(_loadMatchingRecordings());
+    }
+  }
+
+  Future<void> _loadInitialPlaybackState() async {
+    try {
+      final state = await CallRecordingService.getPlaybackState();
+      if (mounted) {
+        _playbackStateNotifier.value = state;
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _loadMatchingRecordings() async {
+    final targetPhone = CallRecordingItem.normalizePhone(_record.phone);
+    if (targetPhone.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _matchingRecordings = const <CallRecordingItem>[];
+          _isLoadingRecordings = false;
+        });
+      }
+      return;
+    }
+    try {
+      final all = await CallRecordingService.getRecordings();
+      if (!mounted) return;
+      final matched = all.where((item) {
+        final rawPhone = item.phoneNumber.trim().isNotEmpty
+            ? item.phoneNumber
+            : item.normalizedNumber;
+        final normalized = CallRecordingItem.normalizePhone(rawPhone);
+        return normalized.isNotEmpty && normalized == targetPhone;
+      }).toList()
+        ..sort((a, b) => b.startedAtMs.compareTo(a.startedAtMs));
+      setState(() {
+        _matchingRecordings = List<CallRecordingItem>.unmodifiable(
+          matched.take(5),
+        );
+        _isLoadingRecordings = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _matchingRecordings = const <CallRecordingItem>[];
+        _isLoadingRecordings = false;
+      });
+    }
+  }
+
+  Future<void> _syncDeviceRecordings() async {
+    if (_isSyncingRecordings) return;
+    setState(() => _isSyncingRecordings = true);
+    try {
+      final res = await CallRecordingService.syncSystemCallRecordingsNow();
+      await _loadMatchingRecordings();
+      if (!mounted) return;
+      final msg = res.importedCount > 0
+          ? 'Đã đồng bộ thêm ${res.importedCount} file ghi âm từ máy.'
+          : 'Đã kiểm tra ghi âm mới từ máy.';
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(msg),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không đồng bộ được ghi âm: $error')),
+      );
+    } finally {
+      if (mounted) setState(() => _isSyncingRecordings = false);
+    }
+  }
+
+  Future<void> _togglePlayRecording(CallRecordingItem item) async {
+    try {
+      if (_playbackStateNotifier.value.isPlayingFile(item.filePath)) {
+        final next = await CallRecordingService.pause();
+        if (mounted) _playbackStateNotifier.value = next;
+      } else {
+        _startedPlaybackHere = true;
+        final next = await CallRecordingService.play(item.filePath);
+        if (mounted) _playbackStateNotifier.value = next;
+      }
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Không phát được file ghi âm: $error'),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+    }
   }
 
   @override
@@ -2296,10 +2444,16 @@ class _PaymentRecordDetailsScreenState
             _evictCachedReceiptImage(newPath, cacheWidth: _lastImageCacheWidth);
           }
         }
+        final phoneChanged =
+            CallRecordingItem.normalizePhone(_record.phone) !=
+            CallRecordingItem.normalizePhone(refreshedRecord.phone);
         setState(() {
           _record = refreshedRecord;
           _siblingPendingRecords = siblings;
         });
+        if (phoneChanged) {
+          unawaited(_loadMatchingRecordings());
+        }
       }
     } catch (_) {}
   }
@@ -2615,6 +2769,265 @@ class _PaymentRecordDetailsScreenState
     }
   }
 
+  Widget _buildPhoneRecordingsCard(BuildContext context) {
+    return Card(
+      key: const ValueKey('payment_detail_recordings_card'),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 10, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.graphic_eq, size: 18, color: Colors.teal.shade700),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _matchingRecordings.isEmpty
+                        ? 'Ghi âm cuộc gọi của SĐT này'
+                        : 'Ghi âm cuộc gọi của SĐT này (${_matchingRecordings.length})',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13.5,
+                    ),
+                  ),
+                ),
+                TextButton.icon(
+                  key: const ValueKey('payment_detail_sync_recordings_btn'),
+                  onPressed:
+                      _isSyncingRecordings ? null : _syncDeviceRecordings,
+                  icon: _isSyncingRecordings
+                      ? SizedBox(
+                          width: 13,
+                          height: 13,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.teal.shade700,
+                          ),
+                        )
+                      : Icon(Icons.sync, size: 15, color: Colors.teal.shade700),
+                  label: Text(
+                    _isSyncingRecordings ? 'Đang quét' : 'Đồng bộ',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.teal.shade800,
+                    ),
+                  ),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            if (_isLoadingRecordings)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(
+                  children: [
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Đang tìm ghi âm khớp SĐT...',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.grey.shade700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else if (_matchingRecordings.isEmpty)
+              Text(
+                'Chưa có ghi âm khớp SĐT này — bật ghi âm cuộc gọi của máy và bấm Đồng bộ',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Colors.grey.shade700,
+                  height: 1.35,
+                ),
+              )
+            else
+              ValueListenableBuilder<CallPlaybackState>(
+                valueListenable: _playbackStateNotifier,
+                builder: (context, playbackState, _) {
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (var i = 0; i < _matchingRecordings.length; i++) ...[
+                        if (i > 0) const Divider(height: 12),
+                        _buildMatchingRecordingRow(
+                          _matchingRecordings[i],
+                          playbackState,
+                        ),
+                      ],
+                    ],
+                  );
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMatchingRecordingRow(
+    CallRecordingItem item,
+    CallPlaybackState playbackState,
+  ) {
+    final isPlaying = playbackState.isPlayingFile(item.filePath);
+    final isActive = playbackState.isActiveFile(item.filePath);
+    final directionColor =
+        item.isOutgoing ? Colors.blue.shade700 : Colors.green.shade700;
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: CircleAvatar(
+            radius: 14,
+            backgroundColor: directionColor.withValues(alpha: 0.12),
+            child: Icon(
+              item.isOutgoing ? Icons.call_made : Icons.call_received,
+              size: 15,
+              color: directionColor,
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${item.formattedDateTime} · ${item.formattedDuration}',
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              if (item.isPinned || item.hasNote) ...[
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (item.isPinned)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.shade50,
+                          borderRadius: BorderRadius.circular(5),
+                          border: Border.all(color: Colors.amber.shade300),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.push_pin,
+                              size: 11,
+                              color: Colors.amber.shade900,
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              'Đã ghim',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.amber.shade900,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    if (item.hasNote)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.blueGrey.shade50,
+                          borderRadius: BorderRadius.circular(5),
+                          border: Border.all(color: Colors.blueGrey.shade200),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.sticky_note_2_outlined,
+                              size: 11.5,
+                              color: Colors.blueGrey.shade700,
+                            ),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                item.note,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.blueGrey.shade900,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(width: 6),
+        OutlinedButton.icon(
+          key: ValueKey('payment_recording_play_${item.id}'),
+          onPressed: () => _togglePlayRecording(item),
+          icon: Icon(
+            isPlaying ? Icons.pause : Icons.play_arrow,
+            size: 15,
+            color: isActive ? Colors.white : Colors.teal.shade800,
+          ),
+          label: Text(
+            isPlaying ? 'Tạm dừng' : 'Nghe',
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              color: isActive ? Colors.white : Colors.teal.shade900,
+            ),
+          ),
+          style: OutlinedButton.styleFrom(
+            backgroundColor: isActive ? Colors.teal.shade700 : Colors.teal.shade50,
+            side: BorderSide(
+              color: isActive ? Colors.teal.shade700 : Colors.teal.shade300,
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            minimumSize: const Size(0, 32),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final record = _record;
@@ -2890,6 +3303,7 @@ class _PaymentRecordDetailsScreenState
                 ),
               ),
             ),
+          _buildPhoneRecordingsCard(context),
           Card(
             clipBehavior: Clip.antiAlias,
             child: InkWell(

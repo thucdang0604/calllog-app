@@ -534,6 +534,32 @@ class HomeMessagingQrTab extends StatelessWidget {
                 ),
             ],
           ),
+          const SizedBox(height: 6),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: Icon(
+                  Icons.tips_and_updates_outlined,
+                  size: 13.5,
+                  color: Colors.green[800],
+                ),
+              ),
+              const SizedBox(width: 5),
+              Expanded(
+                child: Text(
+                  'Mẹo: Chuyển nhanh bộ mẫu theo tuyến trực tiếp ngay trong khung SMS của Bong bóng nổi mà không cần vào lại app.',
+                  key: const ValueKey('route_preset_floating_tip'),
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: Colors.green[900],
+                    height: 1.3,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );

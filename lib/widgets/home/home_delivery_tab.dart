@@ -2,11 +2,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../../models/app_settings.dart';
 import '../../models/call_log_entry.dart';
 import '../../models/call_recording_item.dart';
 import '../../providers/call_log_provider.dart';
-import '../../services/app_settings_service.dart';
 import '../../services/call_recording_service.dart';
 import '../floating_window_widget.dart';
 import '../tab_guide_banner.dart';
@@ -15,8 +13,6 @@ class HomeDeliveryTab extends StatelessWidget {
   const HomeDeliveryTab({
     super.key,
     required this.recordings,
-    required this.hasCallRecPerms,
-    required this.hasOverlayPerm,
     required this.playbackStateListenable,
     required this.audioDragMsListenable,
     required this.onAudioDragChanged,
@@ -26,16 +22,12 @@ class HomeDeliveryTab extends StatelessWidget {
     required this.onShareRecording,
     required this.onRefreshCallLogs,
     required this.onOpenCallRecordings,
-    required this.onRequestCallRecPermissions,
-    required this.onOpenOverlaySettings,
     required this.onTogglePlayRecording,
     this.onTogglePinRecording,
     this.onOpenShiftSummary,
   });
 
   final List<CallRecordingItem> recordings;
-  final bool hasCallRecPerms;
-  final bool hasOverlayPerm;
   final ValueListenable<CallPlaybackState> playbackStateListenable;
   final ValueListenable<double?> audioDragMsListenable;
   final ValueChanged<double?> onAudioDragChanged;
@@ -45,8 +37,6 @@ class HomeDeliveryTab extends StatelessWidget {
   final void Function(CallRecordingItem recording) onShareRecording;
   final Future<void> Function() onRefreshCallLogs;
   final VoidCallback onOpenCallRecordings;
-  final VoidCallback onRequestCallRecPermissions;
-  final VoidCallback onOpenOverlaySettings;
   final void Function(CallRecordingItem recording) onTogglePlayRecording;
   final Future<void> Function(CallRecordingItem recording)? onTogglePinRecording;
   final VoidCallback? onOpenShiftSummary;
@@ -82,14 +72,14 @@ class HomeDeliveryTab extends StatelessWidget {
                       steps: [
                         'Bật công tắc "Bong bóng trôi nổi" và cấp quyền Hiển thị trên ứng dụng khác.',
                         'Cấp quyền Nhật ký cuộc gọi để đồng bộ danh sách cuộc gọi giao hàng gần nhất.',
-                        'Cấp quyền Micro & Điện thoại (ở thẻ nhắc phía trên hoặc trong Kho ghi âm) để hiện nút Ghi âm chủ động từng cuộc gọi.',
+                        'Mở Kho ghi âm và chọn thư mục ghi âm có sẵn trên máy (Xiaomi/Samsung/OPPO/Vivo) để tự đồng bộ ghi âm cuộc gọi.',
                       ],
                     ),
                     TabGuideSection(
                       heading: 'Cách sử dụng khi đi giao',
                       steps: [
                         'Chạm bong bóng nổi để xem 2–6 cuộc gọi gần nhất ngay trên màn hình app giao hàng.',
-                        'Trong cuộc gọi bấm nút Ghi âm chủ động, hoặc bấm Thêm → Ghi âm trên máy Xiaomi và chọn thư mục đồng bộ trong Kho ghi âm nếu VoLTE chặn mic app (không cần Trợ năng).',
+                        'Bật ghi âm cuộc gọi tích hợp trên máy; sau mỗi cuộc gọi file ghi âm tự đồng bộ về Kho ghi âm để nghe lại hoặc ghim giữ (không cần Trợ năng).',
                         'Bấm biểu tượng "₫" trên popup để xem nhanh các đơn đang chờ chuyển khoản ngay trên đường; chỉnh độ mờ bong bóng/popup trong tab Cài đặt.',
                       ],
                     ),
@@ -97,7 +87,6 @@ class HomeDeliveryTab extends StatelessWidget {
                 ),
                 if (onOpenShiftSummary != null) _buildShiftSummaryQuickAction(),
                 const FloatingWindowWidget(),
-                _buildCallRecordingSetupBanner(),
                 _buildLatestCallsPreview(provider, latestCalls),
                 if (latestCalls.isEmpty)
                   _buildCallRecordingSummaryBar(
@@ -173,99 +162,6 @@ class HomeDeliveryTab extends StatelessWidget {
           ),
         ),
       ),
-    );
-  }
-
-  Widget _buildCallRecordingSetupBanner() {
-    if (hasCallRecPerms && hasOverlayPerm) {
-      return const SizedBox.shrink();
-    }
-    return ValueListenableBuilder<AppSettings>(
-      valueListenable: AppSettingsService.notifier,
-      builder: (context, settings, _) {
-        if (!settings.callRecordingSetupWarningEnabled) {
-          return const SizedBox.shrink();
-        }
-        return Container(
-          margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: Colors.amber[50],
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: Colors.amber[300]!),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.mic, color: Colors.amber[900], size: 18),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      'Cấp quyền để hiện nút Ghi âm chủ động trong cuộc gọi',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.amber[900],
-                      ),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: onOpenCallRecordings,
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    child: const Text(
-                      'Chi tiết',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  if (!hasCallRecPerms)
-                    ElevatedButton.icon(
-                      onPressed: onRequestCallRecPermissions,
-                      icon: const Icon(Icons.mic, size: 15),
-                      label: const Text('Cấp Micro, ĐT & Nhật ký'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.blue[700],
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 6,
-                        ),
-                        textStyle: const TextStyle(fontSize: 12),
-                      ),
-                    ),
-                  if (!hasOverlayPerm)
-                    ElevatedButton.icon(
-                      onPressed: onOpenOverlaySettings,
-                      icon: const Icon(Icons.layers_outlined, size: 15),
-                      label: const Text('Hiện nút Ghi âm trên cuộc gọi'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.orange[800],
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 6,
-                        ),
-                        textStyle: const TextStyle(fontSize: 12),
-                      ),
-                    ),
-                ],
-              ),
-            ],
-          ),
-        );
-      },
     );
   }
 
@@ -567,11 +463,11 @@ class HomeDeliveryTab extends StatelessWidget {
       padding: padding,
       child: Row(
         children: [
-          Icon(Icons.mic_none, size: 15, color: Colors.teal[700]),
+          Icon(Icons.graphic_eq, size: 15, color: Colors.teal[700]),
           const SizedBox(width: 4),
           Expanded(
             child: Text(
-              'Ghi âm chủ động từng cuộc gọi • Tự xóa sau 30 ngày',
+              'Ghi âm cuộc gọi đồng bộ từ máy • Tự xóa sau 30 ngày',
               style: TextStyle(fontSize: 11.5, color: Colors.grey[700]),
             ),
           ),

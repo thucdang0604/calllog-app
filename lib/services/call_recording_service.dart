@@ -409,6 +409,9 @@ class CallRecordingService {
   }
 
   static Future<({int importedCount, int scannedCount, SystemCallRecSyncStatus status})>
+      syncSystemCallRecordingsNow() => syncSystemRecordings();
+
+  static Future<({int importedCount, int scannedCount, SystemCallRecSyncStatus status})>
       syncSystemRecordings() async {
     try {
       final map = await _channel.invokeMethod<Map<dynamic, dynamic>>(

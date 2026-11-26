@@ -2,9 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../models/app_settings.dart';
 import '../models/call_recording_item.dart';
-import '../services/app_settings_service.dart';
 import '../services/call_recording_service.dart';
 import '../widgets/pinned_sliver_header.dart';
 
@@ -29,37 +27,22 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
       ValueNotifier<(String, String)>(('', 'idle'));
   final ValueNotifier<double?> _sliderDragMsNotifier =
       ValueNotifier<double?>(null);
-  CallRecordingDiagnostic _diagnostic = const CallRecordingDiagnostic();
   SystemCallRecSyncStatus _syncStatus = const SystemCallRecSyncStatus();
   bool _isLoading = true;
   bool _isSyncingSystem = false;
   bool _didInitialAutoSync = false;
-  bool _showXiaomiGuide = false;
-  bool _hasPermissions = false;
-  bool _hasOverlayPermission = false;
-  String _audioSource = 'auto';
+  bool _showSyncGuide = false;
 
   String _searchQuery = '';
   _CallFilter _filter = _CallFilter.all;
   bool _isSelectionMode = false;
   final Set<String> _selectedIds = <String>{};
 
-  static const List<(String, String)> _audioSources = [
-    ('auto', 'Tự động (Thử MIC -> Camcorder -> Voice Recognition)'),
-    ('mic', 'Microphone thường (MIC)'),
-    ('camcorder', 'Camcorder Mic (Ít lọc âm / hợp Loa ngoài)'),
-    ('voice_recognition', 'Voice Recognition'),
-    ('voice_communication', 'Voice Communication (VoIP/Loa)'),
-    ('unprocessed', 'Unprocessed Mic (Thô không lọc âm)'),
-    ('voice_call', 'Voice Call (Thu 2 chiều hệ thống)'),
-  ];
-
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _eventSub = CallRecordingService.events.listen(_handleRecordingEvent);
-    AppSettingsService.load();
     _loadAll();
   }
 
@@ -108,28 +91,19 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
 
   Future<void> _refreshStatusAndRecordings() async {
     final results = await Future.wait<dynamic>([
-      CallRecordingService.hasPermissions(),
-      CallRecordingService.hasOverlayPermission(),
       CallRecordingService.getRecordings(),
-      CallRecordingService.getAudioSource(),
       CallRecordingService.getPlaybackState(),
-      CallRecordingService.getDiagnostic(),
       CallRecordingService.getSystemSyncStatus(),
     ]);
     if (!mounted) return;
-    final loaded = results[2] as List<CallRecordingItem>;
-    final diag = results[5] as CallRecordingDiagnostic;
-    final syncStatus = results[6] as SystemCallRecSyncStatus;
-    _setPlaybackState(results[4] as CallPlaybackState);
+    final loaded = results[0] as List<CallRecordingItem>;
+    final syncStatus = results[2] as SystemCallRecSyncStatus;
+    _setPlaybackState(results[1] as CallPlaybackState);
     setState(() {
-      _hasPermissions = results[0] as bool;
-      _hasOverlayPermission = results[1] as bool;
       _recordings = loaded;
-      _audioSource = results[3] as String;
-      _diagnostic = diag;
       _syncStatus = syncStatus;
-      if (!_didInitialAutoSync && !syncStatus.isReady && diag.silencedBySystem) {
-        _showXiaomiGuide = true;
+      if (!_didInitialAutoSync && !syncStatus.isReady) {
+        _showSyncGuide = true;
       }
       _selectedIds.removeWhere((id) => !loaded.any((r) => r.id == id));
       if (_selectedIds.isEmpty) {
@@ -149,7 +123,7 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
     if (_isSyncingSystem) return;
     setState(() => _isSyncingSystem = true);
     try {
-      final res = await CallRecordingService.syncSystemRecordings();
+      final res = await CallRecordingService.syncSystemCallRecordingsNow();
       final updatedList = await CallRecordingService.getRecordings();
       if (!mounted) return;
       setState(() {
@@ -184,7 +158,7 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
     setState(() {
       _syncStatus = res.status;
       _recordings = updatedList;
-      _showXiaomiGuide = false;
+      _showSyncGuide = false;
     });
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -262,23 +236,6 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
       }
     }
     return null;
-  }
-
-  Future<void> _requestPermissions() async {
-    final granted = await CallRecordingService.requestPermissions();
-    if (!mounted) return;
-    await _refreshStatusAndRecordings();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          granted
-              ? 'Đã cấp quyền Micro và Điện thoại cho ghi âm cuộc gọi'
-              : 'Vui lòng cấp quyền Micro & Điện thoại trong Cài đặt ứng dụng',
-        ),
-        backgroundColor: granted ? Colors.green[700] : Colors.orange[800],
-      ),
-    );
   }
 
   Future<void> _togglePlay(CallRecordingItem item) async {
@@ -763,69 +720,6 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
     );
   }
 
-  Future<void> _showAudioSourcePicker() async {
-    final chosen = await showModalBottomSheet<String>(
-      context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (sheetCtx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Chọn nguồn thu âm cuộc gọi',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Tự động sẽ ưu tiên MIC và tự chuyển nguồn nếu Android báo nguồn đang chọn bị câm.',
-                style: TextStyle(fontSize: 12.5, color: Colors.grey[700]),
-              ),
-              const SizedBox(height: 8),
-              ..._audioSources.map((entry) {
-                final key = entry.$1;
-                final label = entry.$2;
-                final selected = _audioSource == key;
-                return ListTile(
-                  dense: true,
-                  leading: Icon(
-                    selected
-                        ? Icons.radio_button_checked
-                        : Icons.radio_button_off,
-                    color: selected ? Colors.blue[700] : Colors.grey,
-                  ),
-                  title: Text(
-                    label,
-                    style: TextStyle(
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    ),
-                  ),
-                  onTap: () => Navigator.of(sheetCtx).pop(key),
-                );
-              }),
-            ],
-          ),
-        ),
-      ),
-    );
-
-    if (chosen == null || chosen == _audioSource) return;
-    await CallRecordingService.setAudioSource(chosen);
-    if (!mounted) return;
-    setState(() => _audioSource = chosen);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          'Đã đổi nguồn thu sang: ${CallRecordingItem.audioSourceDisplayLabel(chosen)}',
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final filtered = _filteredRecordings;
@@ -895,11 +789,6 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                   icon: const Icon(Icons.delete_sweep),
                   onPressed: _showDeleteByDateSheet,
                 ),
-                IconButton(
-                  tooltip: 'Cài đặt nguồn thu âm',
-                  icon: const Icon(Icons.tune),
-                  onPressed: _showAudioSourcePicker,
-                ),
               ],
       ),
       body: Column(
@@ -912,7 +801,7 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                     child: CustomScrollView(
                       physics: const AlwaysScrollableScrollPhysics(),
                       slivers: [
-                        SliverToBoxAdapter(child: _buildStatusOrSetupCard()),
+                        SliverToBoxAdapter(child: _buildSystemSyncCard()),
                         SliverToBoxAdapter(
                           child: _buildStorageAndFilterSection(
                             totalCount: _recordings.length,
@@ -979,110 +868,11 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
     );
   }
 
-  Widget _buildStatusOrSetupCard() {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (!_isLoading && (!_hasPermissions || !_hasOverlayPermission))
-          _buildMissingPermissionsCard(),
-        _buildSystemSyncCard(),
-      ],
-    );
-  }
-
-  Widget _buildMissingPermissionsCard() {
-    return Container(
-      margin: const EdgeInsets.fromLTRB(12, 6, 12, 4),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: Colors.amber[50],
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.amber[300]!),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.mic_external_on, color: Colors.amber[900], size: 19),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Kích hoạt nút Ghi âm chủ động trong cuộc gọi',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.amber[900],
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '1) Cấp quyền Micro, Điện thoại & Nhật ký cuộc gọi.\n'
-            '2) Cấp quyền "Hiển thị trên ứng dụng khác" để hiện nút "Ghi âm" khi đang gọi (không cần bật Trợ năng nên không ảnh hưởng app ngân hàng).',
-            style: TextStyle(fontSize: 11.5, color: Colors.grey[800], height: 1.3),
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              if (!_hasPermissions)
-                ElevatedButton.icon(
-                  onPressed: _requestPermissions,
-                  icon: const Icon(Icons.mic, size: 15),
-                  label: const Text('Cấp Micro, ĐT & Nhật ký'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.blue[700],
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    textStyle: const TextStyle(fontSize: 12),
-                  ),
-                ),
-              if (!_hasOverlayPermission)
-                ElevatedButton.icon(
-                  onPressed: CallRecordingService.openOverlaySettings,
-                  icon: const Icon(Icons.layers_outlined, size: 15),
-                  label: const Text('Cấp Hiển thị trên ứng dụng khác'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.orange[800],
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    textStyle: const TextStyle(fontSize: 12),
-                  ),
-                ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildSystemSyncCard() {
     final isReady = _syncStatus.isReady;
-    final hasSilenceDiag =
-        _diagnostic.hasAttempt && _diagnostic.silencedBySystem;
-    final bgColor = isReady
-        ? Colors.teal[50]!
-        : (hasSilenceDiag ? Colors.orange[50]! : Colors.blue[50]!);
-    final borderColor = isReady
-        ? Colors.teal[200]!
-        : (hasSilenceDiag ? Colors.orange[300]! : Colors.blue[200]!);
-    final accentColor = isReady
-        ? Colors.teal[800]!
-        : (hasSilenceDiag ? Colors.orange[900]! : Colors.blue[900]!);
+    final bgColor = isReady ? Colors.teal[50]! : Colors.blue[50]!;
+    final borderColor = isReady ? Colors.teal[200]! : Colors.blue[200]!;
+    final accentColor = isReady ? Colors.teal[800]! : Colors.blue[900]!;
 
     final folderSummary = _syncStatus.hasTreePermission
         ? 'Thư mục: ${_syncStatus.folderLabel}'
@@ -1091,8 +881,9 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
             : 'Chưa kết nối thư mục ghi âm máy');
 
     return Container(
-      margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-      padding: const EdgeInsets.fromLTRB(12, 7, 10, 7),
+      key: const ValueKey('device_recording_sync_card'),
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+      padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
       decoration: BoxDecoration(
         color: bgColor,
         borderRadius: BorderRadius.circular(11),
@@ -1102,16 +893,12 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           InkWell(
-            onTap: () => setState(() => _showXiaomiGuide = !_showXiaomiGuide),
+            onTap: () => setState(() => _showSyncGuide = !_showSyncGuide),
             borderRadius: BorderRadius.circular(8),
             child: Row(
               children: [
                 Icon(
-                  isReady
-                      ? Icons.sync_lock
-                      : (hasSilenceDiag
-                          ? Icons.warning_amber_rounded
-                          : Icons.folder_copy_outlined),
+                  isReady ? Icons.sync_lock : Icons.folder_copy_outlined,
                   color: accentColor,
                   size: 19,
                 ),
@@ -1121,13 +908,9 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        isReady
-                            ? 'Tự đồng bộ ghi âm 2 chiều từ máy'
-                            : (hasSilenceDiag
-                                ? 'Máy đang chặn mic VoLTE — Dùng Ghi âm máy'
-                                : 'Đồng bộ ghi âm 2 chiều của máy (Không cần Trợ năng)'),
+                        'Đồng bộ ghi âm có sẵn trên thiết bị',
                         style: TextStyle(
-                          fontSize: 12.8,
+                          fontSize: 13,
                           fontWeight: FontWeight.w700,
                           color: accentColor,
                         ),
@@ -1143,6 +926,7 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                 ),
                 if (isReady)
                   TextButton.icon(
+                    key: const ValueKey('call_recordings_sync_now_btn'),
                     onPressed:
                         _isSyncingSystem ? null : () => _syncSystemRecordings(),
                     icon: _isSyncingSystem
@@ -1156,7 +940,7 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                           )
                         : Icon(Icons.sync, size: 15, color: accentColor),
                     label: Text(
-                      _isSyncingSystem ? 'Đang quét' : 'Đồng bộ',
+                      _isSyncingSystem ? 'Đang quét' : 'Đồng bộ ngay',
                       style: TextStyle(
                         fontSize: 11.8,
                         fontWeight: FontWeight.w700,
@@ -1173,40 +957,17 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                     ),
                   ),
                 Icon(
-                  _showXiaomiGuide ? Icons.expand_less : Icons.expand_more,
+                  _showSyncGuide ? Icons.expand_less : Icons.expand_more,
                   color: accentColor,
                 ),
               ],
             ),
           ),
-          if (_showXiaomiGuide ||
-              (!isReady && _hasPermissions && _hasOverlayPermission)) ...[
+          if (_showSyncGuide) ...[
             const SizedBox(height: 8),
-            if (hasSilenceDiag)
-              Container(
-                width: double.infinity,
-                margin: const EdgeInsets.only(bottom: 7),
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.78),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.orange[200]!),
-                ),
-                child: Text(
-                  'Chẩn đoán lần thu gần nhất (${_diagnostic.brand} ${_diagnostic.model}): '
-                  'Android / VoLTE đã khóa micro app thứ 3 (nguồn thử: ${_diagnostic.attemptedSources.isNotEmpty ? _diagnostic.attemptedSources : _diagnostic.audioSource}'
-                  ', Loa ngoài: ${_diagnostic.speakerOn ? 'Đang bật' : 'Tắt'}) vì Trợ năng đang TẮT để bảo vệ app ngân hàng.',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: Colors.orange[950],
-                    height: 1.32,
-                  ),
-                ),
-              ),
             Text(
-              'Cách thu 2 chiều VoLTE rõ tiếng mà không bật Trợ năng:\n'
-              '1) Trên màn hình cuộc gọi Xiaomi: bấm "Thêm (⋮) → Ghi âm" (hoặc bật "Tự động ghi âm cuộc gọi" trong Cài đặt ứng dụng Điện thoại).\n'
-              '2) Bấm nút bên dưới chọn thư mục "${_syncStatus.suggestedFolder}" (chỉ cần 1 lần) — sau mỗi cuộc gọi Delivery Support tự nhập file vào đây.',
+              'Bật tính năng ghi âm cuộc gọi tích hợp trên điện thoại (Xiaomi, Samsung, OPPO, Vivo: Cài đặt ứng dụng Điện thoại → Tự động ghi âm cuộc gọi).\n'
+              'Sau đó bấm "Chọn thư mục ghi âm" (VD: ${_syncStatus.suggestedFolder}) 1 lần — Delivery Support tự đồng bộ file mới sau mỗi cuộc gọi.',
               style: TextStyle(
                 fontSize: 11.8,
                 color: Colors.grey[850],
@@ -1219,12 +980,13 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
               runSpacing: 8,
               children: [
                 ElevatedButton.icon(
+                  key: const ValueKey('call_recordings_pick_folder_btn'),
                   onPressed: _isSyncingSystem ? null : _pickSystemFolder,
                   icon: const Icon(Icons.folder_open, size: 16),
                   label: Text(
                     _syncStatus.hasTreePermission
                         ? 'Đổi thư mục (${_syncStatus.folderLabel})'
-                        : 'Chọn thư mục ghi âm máy',
+                        : 'Chọn thư mục ghi âm',
                   ),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.teal[700],
@@ -1239,6 +1001,35 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                     ),
                   ),
                 ),
+                if (!isReady)
+                  OutlinedButton.icon(
+                    key: const ValueKey('call_recordings_sync_now_btn'),
+                    onPressed:
+                        _isSyncingSystem ? null : () => _syncSystemRecordings(),
+                    icon: _isSyncingSystem
+                        ? SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.teal[800],
+                            ),
+                          )
+                        : const Icon(Icons.sync, size: 15),
+                    label: Text(_isSyncingSystem ? 'Đang quét' : 'Đồng bộ ngay'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.teal[800],
+                      side: BorderSide(color: Colors.teal[300]!),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      textStyle: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
                 if (!_syncStatus.hasMediaPermission)
                   OutlinedButton.icon(
                     onPressed:
@@ -1313,36 +1104,6 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                   fontSize: 12.5,
                   fontWeight: FontWeight.w600,
                   color: Colors.grey[700],
-                ),
-              ),
-              InkWell(
-                onTap: _showAudioSourcePicker,
-                borderRadius: BorderRadius.circular(8),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.blue[50],
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.blue[200]!),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.graphic_eq, size: 14, color: Colors.blue[700]),
-                      const SizedBox(width: 4),
-                      Text(
-                        CallRecordingItem.audioSourceShortLabel(_audioSource),
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: Colors.blue[800],
-                        ),
-                      ),
-                    ],
-                  ),
                 ),
               ),
               TextButton.icon(
@@ -1464,7 +1225,7 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
             const SizedBox(height: 6),
             Text(
               _recordings.isEmpty
-                  ? 'Khi có cuộc gọi đến hoặc đi phát sinh thời gian thoại, hệ thống sẽ tự động cắt đoạn chờ chuông và lưu phần thoại tối đa 30 ngày tại đây.'
+                  ? 'Bật ghi âm cuộc gọi có sẵn trên máy và chọn thư mục đồng bộ phía trên. File ghi âm đồng bộ về sẽ tự lưu tối đa 30 ngày (trừ file đã ghim).'
                   : 'Thử đổi bộ lọc hoặc từ khóa tìm kiếm khác.',
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 13, color: Colors.grey[600]),
@@ -1691,27 +1452,6 @@ class _CallRecordingsScreenState extends State<CallRecordingsScreen>
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
-                              ),
-                            if (item.isSilentRecording)
-                              ValueListenableBuilder<AppSettings>(
-                                valueListenable: AppSettingsService.notifier,
-                                builder: (context, settings, _) {
-                                  if (!settings
-                                      .callRecordingSilenceWarningEnabled) {
-                                    return const SizedBox.shrink();
-                                  }
-                                  return Padding(
-                                    padding: const EdgeInsets.only(top: 3),
-                                    child: Text(
-                                      '⚠ File không có tín hiệu âm (bị hệ thống chặn mic khi gọi)',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        color: Colors.orange[800],
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  );
-                                },
                               ),
                           ],
                         ),

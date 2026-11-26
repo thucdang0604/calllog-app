@@ -157,7 +157,8 @@ void main() {
     // Expand guide on Giao hàng tab
     await tester.tap(find.text('Hướng dẫn cài đặt & sử dụng Giao hàng'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Ghi âm chủ động'), findsWidgets);
+    expect(find.textContaining('Kho ghi âm'), findsWidgets);
+    expect(find.textContaining('Ghi âm chủ động'), findsNothing);
 
     // Tab 1 ('Nhắn tin QR'): verify SMS & QR Zalo guide and widgets
     await tester.tap(find.text('Nhắn tin QR'));
