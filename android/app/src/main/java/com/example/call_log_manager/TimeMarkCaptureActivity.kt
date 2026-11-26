@@ -46,6 +46,7 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -462,8 +463,50 @@ class TimeMarkCaptureActivity : AppCompatActivity() {
                 // 6. Xoá file raw tạm thời trên ổ đĩa để giải phóng bộ nhớ
                 rawFile.delete()
 
+                // 7. H2.1: Tự động gắn ảnh TimeMark làm ảnh POD nếu khớp đơn đối soát chưa có POD
+                var matchedPodCode: String? = null
+                if (!code.isNullOrBlank()) {
+                    var tempWatermarkedFile: File? = null
+                    try {
+                        val candidates = code.split("|")
+                            .map { it.trim() }
+                            .filter { it.length >= 4 }
+                            .distinct()
+                        if (candidates.isNotEmpty()) {
+                            val podCacheDir = File(appContext.cacheDir, "timemark").apply { mkdirs() }
+                            val tmpFile = File(podCacheDir, "timemark_pod_src_${System.currentTimeMillis()}.jpg")
+                            tempWatermarkedFile = tmpFile
+                            FileOutputStream(tmpFile).use { output ->
+                                if (!watermarked.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)) {
+                                    throw IllegalStateException("Không thể ghi ảnh tạm cho POD")
+                                }
+                            }
+                            val savedPhotoPath = tmpFile.absolutePath
+                            for (candidate in candidates) {
+                                val attached = PaymentTrackingStore.attachTimeMarkPhotoIfMissingPod(
+                                    appContext,
+                                    candidate,
+                                    savedPhotoPath
+                                )
+                                if (!attached.isNullOrBlank()) {
+                                    matchedPodCode = attached
+                                    break
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Không thể tự gắn ảnh TimeMark vào đơn đối soát", e)
+                    } finally {
+                        try {
+                            tempWatermarkedFile?.delete()
+                        } catch (_: Exception) {}
+                    }
+                }
+
                 mainHandler.post {
-                    val message = if (!code.isNullOrBlank()) {
+                    val message = if (!matchedPodCode.isNullOrBlank()) {
+                        "📸 Đã tự gắn ảnh TimeMark vào đơn $matchedPodCode"
+                    } else if (!code.isNullOrBlank()) {
                         "📸 Đã lưu TimeMark · $code"
                     } else if (!location.isNullOrBlank()) {
                         "📸 Đã lưu TimeMark · $location"

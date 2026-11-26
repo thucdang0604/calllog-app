@@ -12,6 +12,9 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -40,6 +43,7 @@ final class PaymentTrackingStore {
     private static final String TABLE = "records";
     private static final Pattern NON_DIGITS_PATTERN = Pattern.compile("\\D");
     private static final Pattern SHA256_HEX_PATTERN = Pattern.compile("^[0-9a-f]{64}$");
+    private static final long MAX_TIMEMARK_POD_BYTES = 20L * 1024L * 1024L;
     private static DatabaseHelper helper;
     private static volatile boolean isMigrated = false;
 
@@ -674,6 +678,154 @@ final class PaymentTrackingStore {
         }
         PaymentTrackingEventBus.notifyRecordsChanged();
         return true;
+    }
+
+    static String attachTimeMarkPhotoIfMissingPod(
+        Context context,
+        String orderCode,
+        String sourcePhotoPath
+    ) {
+        if (context == null || orderCode == null || sourcePhotoPath == null) return null;
+        final String normalizedCode = orderCode.trim();
+        if (normalizedCode.length() < 4) return null;
+        final String trimmedSource = sourcePhotoPath.trim();
+        if (trimmedSource.isEmpty()) return null;
+
+        final File sourceFile = new File(trimmedSource);
+        if (!sourceFile.isFile() || !sourceFile.canRead()) return null;
+        final long sourceLen = sourceFile.length();
+        if (sourceLen <= 0L || sourceLen > MAX_TIMEMARK_POD_BYTES) return null;
+
+        final Context appContext = context.getApplicationContext();
+        String matchedRecordId = null;
+        String matchedOrderCode = null;
+        synchronized (PaymentTrackingStore.class) {
+            SQLiteDatabase db = database(appContext);
+            try (Cursor cursor = db.query(
+                TABLE,
+                new String[] {"record_json"},
+                "status=? OR status=?",
+                new String[] {STATUS_PENDING, STATUS_RECEIVED},
+                null,
+                null,
+                "created_at DESC, rowid DESC"
+            )) {
+                while (cursor.moveToNext()) {
+                    try {
+                        JSONObject record = new JSONObject(cursor.getString(0));
+                        String candidateCode = record.optString("orderCode", "").trim();
+                        if (candidateCode.isEmpty() || !candidateCode.equalsIgnoreCase(normalizedCode)) {
+                            continue;
+                        }
+                        String existingImagePath = record.optString("imagePath", "").trim();
+                        boolean missingPod = existingImagePath.isEmpty()
+                            || !new File(existingImagePath).isFile();
+                        if (!missingPod) {
+                            continue;
+                        }
+                        String id = record.optString("id", "").trim();
+                        if (!id.isEmpty()) {
+                            matchedRecordId = id;
+                            matchedOrderCode = candidateCode;
+                            break;
+                        }
+                    } catch (JSONException ignored) {
+                        // Skip corrupt row without blocking valid matches.
+                    }
+                }
+            }
+        }
+
+        if (matchedRecordId == null) {
+            return null;
+        }
+
+        final File destFile;
+        try {
+            File receiptsDir = new File(appContext.getFilesDir(), "payment_receipts");
+            if (!receiptsDir.exists() && !receiptsDir.mkdirs()) {
+                return null;
+            }
+            File canonicalReceiptsDir = receiptsDir.getCanonicalFile();
+            String canonicalPrefix = canonicalReceiptsDir.getPath() + File.separator;
+            long ts = System.currentTimeMillis();
+            File candidateDest = new File(
+                canonicalReceiptsDir,
+                "timemark_pod_" + ts + ".jpg"
+            ).getCanonicalFile();
+            int collisionSuffix = 1;
+            while (candidateDest.exists() && collisionSuffix < 100) {
+                candidateDest = new File(
+                    canonicalReceiptsDir,
+                    "timemark_pod_" + ts + "_" + collisionSuffix + ".jpg"
+                ).getCanonicalFile();
+                collisionSuffix++;
+            }
+            if (!candidateDest.getPath().startsWith(canonicalPrefix)) {
+                return null;
+            }
+            if (!copyFileBounded(sourceFile, candidateDest, MAX_TIMEMARK_POD_BYTES)) {
+                try { candidateDest.delete(); } catch (Exception ignored) {}
+                return null;
+            }
+            destFile = candidateDest;
+        } catch (IOException | RuntimeException error) {
+            android.util.Log.w("PaymentTrackingStore", "Failed to copy TimeMark POD photo", error);
+            return null;
+        }
+
+        final boolean updated;
+        synchronized (PaymentTrackingStore.class) {
+            JSONObject latest = findRecordLocked(database(appContext), matchedRecordId);
+            if (latest == null) {
+                updated = false;
+            } else {
+                String latestStatus = latest.optString("status", "");
+                String latestCode = latest.optString("orderCode", "").trim();
+                String latestImagePath = latest.optString("imagePath", "").trim();
+                boolean stillEligible = (STATUS_PENDING.equals(latestStatus) || STATUS_RECEIVED.equals(latestStatus))
+                    && latestCode.equalsIgnoreCase(normalizedCode)
+                    && (latestImagePath.isEmpty() || !new File(latestImagePath).isFile());
+                if (stillEligible) {
+                    updated = updateOrderCapture(
+                        appContext,
+                        matchedRecordId,
+                        matchedOrderCode,
+                        destFile.getAbsolutePath()
+                    );
+                } else {
+                    updated = false;
+                }
+            }
+        }
+
+        if (!updated) {
+            try { destFile.delete(); } catch (Exception ignored) {}
+            return null;
+        }
+
+        FloatingWindowService.refreshPaymentQueueIfVisible();
+        return matchedOrderCode;
+    }
+
+    private static boolean copyFileBounded(File source, File dest, long maxBytes) {
+        long copied = 0L;
+        byte[] buffer = new byte[8192];
+        try (FileInputStream in = new FileInputStream(source);
+             FileOutputStream out = new FileOutputStream(dest, false)) {
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                copied += read;
+                if (copied > maxBytes) {
+                    return false;
+                }
+                out.write(buffer, 0, read);
+            }
+            out.flush();
+            return copied > 0L;
+        } catch (IOException error) {
+            return false;
+        }
     }
 
     static synchronized boolean setReceived(Context context, String id, boolean received) {

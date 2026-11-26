@@ -36,11 +36,11 @@ import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -91,8 +91,6 @@ public class FloatingWindowService extends Service {
     private static final Pattern DIACRITICS_PATTERN = Pattern.compile("\\p{InCombiningDiacriticalMarks}+");
     private static final Pattern NON_DIGITS_PATTERN = Pattern.compile("\\D");
     private static final Pattern NON_PHONE_CHARS_PATTERN = Pattern.compile("[^0-9+]");
-    public static final String ACTION_SHOW_CALL_RECORD_PILL = "com.example.call_log_manager.action.SHOW_CALL_RECORD_PILL";
-    public static final String ACTION_HIDE_CALL_RECORD_PILL = "com.example.call_log_manager.action.HIDE_CALL_RECORD_PILL";
     private static volatile FloatingWindowService activeService;
 
     public static boolean isServiceActive() {
@@ -102,11 +100,6 @@ public class FloatingWindowService extends Service {
     private WindowManager windowManager;
     private WindowManager.LayoutParams windowParams;
     private View floatingView;
-    private View callRecordPillView;
-    private WindowManager.LayoutParams callRecordParams;
-    private CallRecorderCoordinator.RecordingStateListener callRecordListener;
-    private CallRecorderCoordinator.RecordingUiState latestRecordingUiState;
-    private boolean callRecordTimerActive = false;
     private static boolean isFloatingWindowShowing = false;
 
     private LinearLayout floatingContainer;
@@ -120,6 +113,10 @@ public class FloatingWindowService extends Service {
     private TextView panelResizeHandle;
     private LinearLayout smsInputContainer;
     private TextView smsTemplateWarning;
+    private HorizontalScrollView smsRoutePresetsScroll;
+    private LinearLayout smsRoutePresetsContainer;
+    private final List<SmsRoutePresetStore.PresetEntry> currentRoutePresets = new ArrayList<>();
+    private String activeRoutePresetId = "";
     private LinearLayout smsQuickNotesContainer;
     private int selectedQuickNoteIndex = -1;
 
@@ -175,16 +172,6 @@ public class FloatingWindowService extends Service {
     private final ExecutorService backgroundExecutor = Executors.newFixedThreadPool(2);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Runnable debouncedCallRefresh = this::onNewCallDetected;
-    private final Runnable callRecordTimerRunnable = new Runnable() {
-        @Override
-        public void run() {
-            if (!callRecordTimerActive || callRecordPillView == null) return;
-            if (latestRecordingUiState != null) {
-                updateCallRecordPillUi(latestRecordingUiState);
-            }
-            mainHandler.postDelayed(this, 1000L);
-        }
-    };
 
     private SharedPreferences getPrefs() {
         if (cachedPrefs == null) {
@@ -283,10 +270,9 @@ public class FloatingWindowService extends Service {
             phoneStateListener = new PhoneStateListener() {
                 @Override
                 public void onCallStateChanged(int state, String phoneNumber) {
-                    CallRecorderCoordinator.INSTANCE.onCallStateChanged(
+                    PhoneStateReceiver.onCallStateChanged(
                             FloatingWindowService.this,
-                            state,
-                            phoneNumber
+                            state
                     );
                     if (state == TelephonyManager.CALL_STATE_OFFHOOK
                             || state == TelephonyManager.CALL_STATE_RINGING) {
@@ -678,11 +664,8 @@ public class FloatingWindowService extends Service {
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
 
-            String notifText = (floatingView == null && callRecordPillView != null)
-                ? "Cuộc gọi đang diễn ra · Bấm nút Ghi âm trên màn hình nếu cần"
-                : "Bong bóng và dịch vụ đang chạy ngầm";
             builder.setContentTitle("APP NVPTTT")
-                .setContentText(notifText)
+                .setContentText("Bong bóng và dịch vụ đang chạy ngầm")
                 .setSmallIcon(android.R.drawable.ic_menu_call)
                 .setOngoing(true);
             if (pendingIntent != null) {
@@ -716,10 +699,6 @@ public class FloatingWindowService extends Service {
                 }
             } else if ("refresh_opacity".equals(resolved)) {
                 applyCurrentOpacity();
-            } else if (ACTION_SHOW_CALL_RECORD_PILL.equals(resolved)) {
-                mainHandler.post(this::showCallRecordPill);
-            } else if (ACTION_HIDE_CALL_RECORD_PILL.equals(resolved)) {
-                mainHandler.post(this::hideCallRecordPill);
             }
         } else {
             // Intent null: Service được Android tự khởi động lại sau khi bị kill (START_STICKY)
@@ -885,12 +864,16 @@ public class FloatingWindowService extends Service {
         panelResizeHandle = null;
         smsInputContainer = null;
         smsTemplateWarning = null;
+        smsRoutePresetsScroll = null;
+        smsRoutePresetsContainer = null;
         smsQuickNotesContainer = null;
         amountInput = null;
         sendSmsButton = null;
         sendZaloButton = null;
         cancelSmsButton = null;
         currentCallHolders.clear();
+        currentRoutePresets.clear();
+        activeRoutePresetId = "";
         currentQuickNotes.clear();
     }
 
@@ -967,6 +950,8 @@ public class FloatingWindowService extends Service {
                 openMainApp();
             });
         }
+        smsRoutePresetsScroll = floatingView.findViewById(R.id.sms_route_presets_scroll);
+        smsRoutePresetsContainer = floatingView.findViewById(R.id.sms_route_presets_container);
         smsQuickNotesContainer = floatingView.findViewById(R.id.sms_quick_notes_container);
         amountInput = floatingView.findViewById(R.id.amount_input);
         TextView clearAmountButton = floatingView.findViewById(R.id.clear_amount_button);
@@ -1685,6 +1670,7 @@ public class FloatingWindowService extends Service {
         TextView clearBtn = floatingView != null ? floatingView.findViewById(R.id.clear_amount_button) : null;
         if (clearBtn != null) clearBtn.setVisibility(View.GONE);
 
+        loadAndRenderRoutePresets();
         loadAndRenderQuickNotes();
 
         setWindowFocusable(true);
@@ -1702,6 +1688,11 @@ public class FloatingWindowService extends Service {
     private void hideSmsInput() {
         pendingSmsCallIndex = -1;
         selectedQuickNoteIndex = -1;
+        if (smsRoutePresetsContainer != null) {
+            smsRoutePresetsContainer.removeAllViews();
+        }
+        currentRoutePresets.clear();
+        activeRoutePresetId = "";
         if (smsQuickNotesContainer != null) {
             smsQuickNotesContainer.removeAllViews();
         }
@@ -1735,6 +1726,125 @@ public class FloatingWindowService extends Service {
         String normalized = text.replace("Đ", "D").replace("đ", "d").replace("₫", "d");
         normalized = Normalizer.normalize(normalized, Normalizer.Form.NFD);
         return DIACRITICS_PATTERN.matcher(normalized).replaceAll("");
+    }
+
+    private void loadAndRenderRoutePresets() {
+        if (smsRoutePresetsContainer == null) return;
+        smsRoutePresetsContainer.removeAllViews();
+        currentRoutePresets.clear();
+
+        SmsRoutePresetStore.PresetSnapshot snapshot = SmsRoutePresetStore.getSnapshot(this);
+        activeRoutePresetId = snapshot.activeId;
+        currentRoutePresets.addAll(snapshot.presets);
+
+        if (currentRoutePresets.isEmpty()) {
+            if (smsRoutePresetsScroll != null) {
+                smsRoutePresetsScroll.setVisibility(View.GONE);
+            }
+            return;
+        }
+        if (smsRoutePresetsScroll != null) {
+            smsRoutePresetsScroll.setVisibility(View.VISIBLE);
+        }
+
+        View activeChipView = null;
+        for (int i = 0; i < currentRoutePresets.size(); i++) {
+            final SmsRoutePresetStore.PresetEntry preset = currentRoutePresets.get(i);
+            final boolean isActive = preset.id.equals(activeRoutePresetId);
+
+            TextView chip = new TextView(this);
+            chip.setTextSize(10.5f);
+            chip.setMaxLines(1);
+            chip.setEllipsize(TextUtils.TruncateAt.END);
+            chip.setMaxWidth(dp(132));
+            chip.setGravity(Gravity.CENTER_VERTICAL);
+            chip.setPadding(dp(9), dp(3), dp(9), dp(3));
+            chip.setContentDescription("Chuyển bộ mẫu tuyến " + preset.name);
+
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(26)
+            );
+            lp.setMarginEnd(dp(4));
+            chip.setLayoutParams(lp);
+
+            updateRoutePresetChipVisual(chip, preset, isActive);
+            chip.setOnClickListener(v -> onRoutePresetChipTapped(preset));
+            smsRoutePresetsContainer.addView(chip);
+            if (isActive) {
+                activeChipView = chip;
+            }
+        }
+
+        if (smsRoutePresetsScroll != null && activeChipView != null) {
+            final View targetChip = activeChipView;
+            smsRoutePresetsScroll.post(() -> {
+                if (smsRoutePresetsScroll != null && targetChip.getParent() == smsRoutePresetsContainer) {
+                    int scrollX = Math.max(0, targetChip.getLeft() - dp(12));
+                    smsRoutePresetsScroll.scrollTo(scrollX, 0);
+                }
+            });
+        }
+    }
+
+    private void onRoutePresetChipTapped(SmsRoutePresetStore.PresetEntry preset) {
+        if (preset == null || preset.id.isEmpty()) return;
+        performHapticFeedback();
+        if (preset.id.equals(activeRoutePresetId)) return;
+
+        boolean switched = SmsRoutePresetStore.switchActivePreset(this, preset.id);
+        if (!switched) return;
+
+        activeRoutePresetId = preset.id;
+        refreshRoutePresetChipsUI();
+        if (smsTemplateWarning != null) {
+            smsTemplateWarning.setVisibility(
+                getSavedSmsTemplate().isEmpty() ? View.VISIBLE : View.GONE
+            );
+        }
+        loadAndRenderQuickNotes();
+        if (smsQuickNotesContainer != null
+            && smsQuickNotesContainer.getParent() instanceof HorizontalScrollView) {
+            ((HorizontalScrollView) smsQuickNotesContainer.getParent()).scrollTo(0, 0);
+        }
+        if (floatingView != null) {
+            floatingView.post(this::keepOverlayOnScreen);
+        }
+    }
+
+    private void updateRoutePresetChipVisual(
+        TextView chip,
+        SmsRoutePresetStore.PresetEntry preset,
+        boolean isActive
+    ) {
+        GradientDrawable gd = new GradientDrawable();
+        if (isActive) {
+            gd.setColor(0xFF00897B);
+            gd.setStroke(dp(1), 0xFF80CBC4);
+            chip.setText("✓ " + preset.name);
+            chip.setTextColor(0xFFFFFFFF);
+            chip.setTypeface(null, Typeface.BOLD);
+        } else {
+            gd.setColor(0x24FFFFFF);
+            gd.setStroke(dp(1), 0x44FFFFFF);
+            chip.setText(preset.name);
+            chip.setTextColor(0xCCFFFFFF);
+            chip.setTypeface(null, Typeface.NORMAL);
+        }
+        gd.setCornerRadius(dp(13));
+        chip.setBackground(gd);
+    }
+
+    private void refreshRoutePresetChipsUI() {
+        if (smsRoutePresetsContainer == null) return;
+        int count = Math.min(smsRoutePresetsContainer.getChildCount(), currentRoutePresets.size());
+        for (int i = 0; i < count; i++) {
+            View child = smsRoutePresetsContainer.getChildAt(i);
+            if (child instanceof TextView) {
+                SmsRoutePresetStore.PresetEntry preset = currentRoutePresets.get(i);
+                updateRoutePresetChipVisual((TextView) child, preset, preset.id.equals(activeRoutePresetId));
+            }
+        }
     }
 
     private void loadAndRenderQuickNotes() {
@@ -2191,274 +2301,6 @@ public class FloatingWindowService extends Service {
         }
     }
 
-    // ============== Active Per-Call Record Pill ==============
-
-    private void showCallRecordPill() {
-        if (!canDrawOverlay()) return;
-        if (windowManager == null) {
-            windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
-        }
-        if (windowManager == null) return;
-
-        if (callRecordPillView == null) {
-            callRecordPillView = getInflater().inflate(R.layout.floating_call_record_pill, null);
-            callRecordParams = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                    : WindowManager.LayoutParams.TYPE_PHONE,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                PixelFormat.TRANSLUCENT
-            );
-            callRecordParams.gravity = Gravity.TOP | Gravity.START;
-            SharedPreferences prefs = getPrefs();
-            int defaultX = Math.max(dp(8), getAvailableScreenWidth() - dp(152));
-            int defaultY = Math.max(dp(120), getAvailableScreenHeight() / 3);
-            callRecordParams.x = prefs.getInt("rec_pill_x", defaultX);
-            callRecordParams.y = prefs.getInt("rec_pill_y", defaultY);
-            clampCallRecordPillPosition();
-
-            setupCallRecordPillTouch(callRecordPillView);
-            try {
-                windowManager.addView(callRecordPillView, callRecordParams);
-            } catch (Exception e) {
-                Log.e(TAG, "Không thể hiển thị nút ghi âm cuộc gọi", e);
-                callRecordPillView = null;
-                return;
-            }
-        }
-
-        if (callRecordListener == null) {
-            callRecordListener = state -> mainHandler.post(() -> {
-                CallRecorderCoordinator.RecordingUiStatus prevStatus =
-                    latestRecordingUiState != null ? latestRecordingUiState.getStatus() : null;
-                latestRecordingUiState = state;
-                if (!state.isCallOffhook()) {
-                    hideCallRecordPill();
-                    return;
-                }
-                if (state.getStatus() == CallRecorderCoordinator.RecordingUiStatus.ERROR
-                    && prevStatus != CallRecorderCoordinator.RecordingUiStatus.ERROR
-                    && state.getErrorMessage() != null
-                    && !state.getErrorMessage().isEmpty()) {
-                    Toast.makeText(FloatingWindowService.this, state.getErrorMessage(), Toast.LENGTH_LONG).show();
-                }
-                updateCallRecordPillUi(state);
-            });
-            CallRecorderCoordinator.INSTANCE.addListener(callRecordListener);
-        } else {
-            updateCallRecordPillUi(CallRecorderCoordinator.INSTANCE.currentUiState());
-        }
-        startForegroundServiceNotification();
-    }
-
-    private void hideCallRecordPill() {
-        stopCallRecordTimer();
-        if (callRecordListener != null) {
-            CallRecorderCoordinator.INSTANCE.removeListener(callRecordListener);
-            callRecordListener = null;
-        }
-        latestRecordingUiState = null;
-        if (callRecordPillView != null && windowManager != null) {
-            try {
-                windowManager.removeViewImmediate(callRecordPillView);
-            } catch (Exception ignored) {
-                try {
-                    windowManager.removeView(callRecordPillView);
-                } catch (Exception ignored2) {}
-            }
-            callRecordPillView = null;
-        }
-        if (floatingView == null && !getPrefs().getBoolean("is_showing", false)) {
-            unregisterPhoneStateListener();
-            try {
-                stopForeground(STOP_FOREGROUND_REMOVE);
-            } catch (Exception ignored) {}
-            stopSelf();
-        } else if (floatingView != null) {
-            startForegroundServiceNotification();
-        }
-    }
-
-    private void setupCallRecordPillTouch(View view) {
-        final int touchSlopPx = ViewConfiguration.get(this).getScaledTouchSlop();
-        view.setOnTouchListener(new View.OnTouchListener() {
-            private int startX;
-            private int startY;
-            private float downRawX;
-            private float downRawY;
-            private boolean dragging;
-
-            @Override
-            public boolean onTouch(View v, MotionEvent event) {
-                if (callRecordPillView == null || callRecordParams == null || windowManager == null) {
-                    return false;
-                }
-                switch (event.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        startX = callRecordParams.x;
-                        startY = callRecordParams.y;
-                        downRawX = event.getRawX();
-                        downRawY = event.getRawY();
-                        dragging = false;
-                        return true;
-
-                    case MotionEvent.ACTION_MOVE:
-                        float dx = event.getRawX() - downRawX;
-                        float dy = event.getRawY() - downRawY;
-                        if (!dragging && (Math.abs(dx) > touchSlopPx || Math.abs(dy) > touchSlopPx)) {
-                            dragging = true;
-                        }
-                        if (dragging) {
-                            callRecordParams.x = startX + Math.round(dx);
-                            callRecordParams.y = startY + Math.round(dy);
-                            clampCallRecordPillPosition();
-                            try {
-                                windowManager.updateViewLayout(callRecordPillView, callRecordParams);
-                            } catch (Exception ignored) {}
-                        }
-                        return true;
-
-                    case MotionEvent.ACTION_UP:
-                    case MotionEvent.ACTION_CANCEL:
-                        if (dragging) {
-                            dragging = false;
-                            getPrefs().edit()
-                                .putInt("rec_pill_x", callRecordParams.x)
-                                .putInt("rec_pill_y", callRecordParams.y)
-                                .apply();
-                        } else if (event.getActionMasked() == MotionEvent.ACTION_UP) {
-                            performHapticFeedback();
-                            CallRecorderCoordinator.INSTANCE.toggleManualRecording(FloatingWindowService.this);
-                        }
-                        return true;
-                }
-                return false;
-            }
-        });
-    }
-
-    private void clampCallRecordPillPosition() {
-        if (callRecordParams == null) return;
-        int viewW = (callRecordPillView != null && callRecordPillView.getWidth() > 0)
-            ? callRecordPillView.getWidth() : dp(132);
-        int viewH = (callRecordPillView != null && callRecordPillView.getHeight() > 0)
-            ? callRecordPillView.getHeight() : dp(44);
-        int maxX = Math.max(0, getAvailableScreenWidth() - viewW - dp(4));
-        int maxY = Math.max(0, getAvailableScreenHeight() - viewH - dp(8));
-        callRecordParams.x = Math.max(dp(4), Math.min(callRecordParams.x, maxX));
-        callRecordParams.y = Math.max(dp(24), Math.min(callRecordParams.y, maxY));
-    }
-
-    private void updateCallRecordPillUi(CallRecorderCoordinator.RecordingUiState state) {
-        if (callRecordPillView == null) return;
-
-        TextView iconView = callRecordPillView.findViewById(R.id.call_record_pill_icon);
-        TextView labelView = callRecordPillView.findViewById(R.id.call_record_pill_label);
-        TextView hintView = callRecordPillView.findViewById(R.id.call_record_pill_hint);
-
-        int bgColor;
-        int strokeColor;
-        String iconText;
-        String labelText;
-        String hintText = "";
-
-        long elapsedSec = state.getStartedAtMs() > 0L
-            ? Math.max(0L, (System.currentTimeMillis() - state.getStartedAtMs()) / 1000L)
-            : 0L;
-        String timerStr = String.format(Locale.US, "%02d:%02d", elapsedSec / 60L, elapsedSec % 60L);
-
-        switch (state.getStatus()) {
-            case STARTING:
-                bgColor = 0xE6D97706;
-                strokeColor = 0xFFFBBF24;
-                iconText = "⏳";
-                labelText = "Đang bật…";
-                stopCallRecordTimer();
-                break;
-
-            case RECORDING:
-                bgColor = 0xE6DC2626;
-                strokeColor = 0xFFFCA5A5;
-                iconText = state.getHasSignal() ? "🎙" : "⏹";
-                labelText = "Dừng · " + timerStr;
-                if (state.getHasSignal() && state.getAudioSource() != null && !state.getAudioSource().isEmpty()) {
-                    hintText = "Có tiếng (" + state.getAudioSource() + ")";
-                } else if (state.getAudioSource() != null && !state.getAudioSource().isEmpty()) {
-                    hintText = "Đang thu (" + state.getAudioSource() + ")…";
-                }
-                startCallRecordTimer();
-                break;
-
-            case SILENCED:
-                if (AppSettingsStore.isCallRecordingSilenceWarningEnabled(this)) {
-                    bgColor = 0xE6C2410C;
-                    strokeColor = 0xFFFDBA74;
-                    iconText = "🔇";
-                    labelText = "Không có tiếng · " + timerStr;
-                    hintText = (state.getErrorMessage() != null && !state.getErrorMessage().isEmpty())
-                        ? state.getErrorMessage()
-                        : "Thử bật Loa ngoài";
-                } else {
-                    bgColor = 0xE6DC2626;
-                    strokeColor = 0xFFFCA5A5;
-                    iconText = "⏹";
-                    labelText = "Dừng · " + timerStr;
-                }
-                startCallRecordTimer();
-                break;
-
-            case ERROR:
-                bgColor = 0xE6991B1B;
-                strokeColor = 0xFFFCA5A5;
-                iconText = "⚠";
-                labelText = "Thử ghi âm lại";
-                hintText = state.getErrorMessage() != null ? state.getErrorMessage() : "";
-                stopCallRecordTimer();
-                break;
-
-            case IDLE:
-            default:
-                bgColor = 0xE61E293B;
-                strokeColor = 0xFF64748B;
-                iconText = "🎙";
-                labelText = "Ghi âm";
-                stopCallRecordTimer();
-                break;
-        }
-
-        GradientDrawable pillBg = new GradientDrawable();
-        pillBg.setShape(GradientDrawable.RECTANGLE);
-        pillBg.setCornerRadius(dp(24));
-        pillBg.setColor(bgColor);
-        pillBg.setStroke(dp(1), strokeColor);
-        callRecordPillView.setBackground(pillBg);
-
-        if (iconView != null) iconView.setText(iconText);
-        if (labelView != null) labelView.setText(labelText);
-        if (hintView != null) {
-            if (!hintText.isEmpty()) {
-                hintView.setText(hintText);
-                hintView.setVisibility(View.VISIBLE);
-            } else {
-                hintView.setVisibility(View.GONE);
-            }
-        }
-    }
-
-    private void startCallRecordTimer() {
-        if (callRecordTimerActive) return;
-        callRecordTimerActive = true;
-        mainHandler.removeCallbacks(callRecordTimerRunnable);
-        mainHandler.postDelayed(callRecordTimerRunnable, 1000L);
-    }
-
-    private void stopCallRecordTimer() {
-        callRecordTimerActive = false;
-        mainHandler.removeCallbacks(callRecordTimerRunnable);
-    }
-
     // ============== Call Duration Logic ==============
 
     private void hideFloatingWindow(boolean userInitiated) {
@@ -2479,16 +2321,12 @@ public class FloatingWindowService extends Service {
         }
         clearPanelViewReferences();
         paymentQueueMode = false;
-        if (callRecordPillView == null) {
-            unregisterPhoneStateListener();
-            try {
-                stopForeground(STOP_FOREGROUND_REMOVE);
-            } catch (Exception ignored) {
-            }
-            stopSelf();
-        } else {
-            startForegroundServiceNotification();
+        unregisterPhoneStateListener();
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } catch (Exception ignored) {
         }
+        stopSelf();
     }
 
     private void performHapticFeedback() {
@@ -2682,18 +2520,6 @@ public class FloatingWindowService extends Service {
         super.onDestroy();
         unregisterCallLogObserver();
         unregisterPhoneStateListener();
-        stopCallRecordTimer();
-        if (callRecordListener != null) {
-            CallRecorderCoordinator.INSTANCE.removeListener(callRecordListener);
-            callRecordListener = null;
-        }
-        if (callRecordPillView != null && windowManager != null) {
-            try {
-                windowManager.removeView(callRecordPillView);
-            } catch (Exception ignored) {
-            }
-            callRecordPillView = null;
-        }
         mainHandler.removeCallbacksAndMessages(null);
         // Khi hệ thống hủy service (do RAM yếu hoặc restart), chỉ tháo view để tránh leak,
         // KHÔNG xóa cờ is_showing để khi khởi động lại có thể tự động khôi phục popup!
