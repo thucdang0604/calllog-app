@@ -8,9 +8,11 @@ class HomeUtilitiesTab extends StatelessWidget {
   const HomeUtilitiesTab({
     super.key,
     required this.onOpenBarcodeScanner,
+    required this.onOpenShiftSummary,
   });
 
   final VoidCallback onOpenBarcodeScanner;
+  final VoidCallback onOpenShiftSummary;
 
   @override
   Widget build(BuildContext context) {
@@ -71,6 +73,40 @@ class HomeUtilitiesTab extends StatelessWidget {
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: onOpenBarcodeScanner,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Card(
+              key: const ValueKey('utilities_shift_summary_card'),
+              color: Colors.teal.shade50.withValues(alpha: 0.65),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+                side: BorderSide(color: Colors.teal.shade200),
+              ),
+              child: ListTile(
+                leading: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.teal.shade100,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Icon(
+                    Icons.assessment_outlined,
+                    color: Colors.teal.shade800,
+                  ),
+                ),
+                title: const Text(
+                  'Tổng kết ca & Nộp tiền bưu cục',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                ),
+                subtitle: const Text(
+                  'Thống kê kiện, cuộc gọi, tính tiền mặt nộp trạm & xuất CSV',
+                  style: TextStyle(fontSize: 12),
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: onOpenShiftSummary,
               ),
             ),
           ),
