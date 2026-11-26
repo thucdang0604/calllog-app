@@ -55,7 +55,26 @@ Setup after creating a bot with `@BotFather`:
 
 The bot and dashboard share the same `approvePendingOrder` operation. Never put the license private key or Telegram bot token in the app or web client.
 
-If switching to a SePay-supported bank later, configure payment-code recognition with prefix `NVPTT` and a 17-character alphanumeric suffix. The complete app code remains `NVPTTT` plus 16 hexadecimal characters. The webhook should be incoming-only and verify the matching receiving account, exact amount, signature, pending order, and duplicate transaction ID before activation.
+### Device transfer (`/chuyenmay`)
+
+Customers who previously linked an approved order to their Telegram account can request a device transfer directly from the bot:
+
+1. Customer sends `/chuyenmay <OLD_DEVICE_ID> <NEW_DEVICE_ID>` (both IDs must match `SMS-XXXXXXXX-XXXXXXXX` and differ).
+2. The bot verifies that the sender's `telegramUserId` owns an approved order for `<OLD_DEVICE_ID>`, that `licenses/{OLD_DEVICE_ID}` is currently active (not revoked or expired), and that `<NEW_DEVICE_ID>` does not already have an active permanent license.
+3. Identical pending requests `(oldDeviceId, newDeviceId, telegramUserId)` are reused idempotently in `deviceTransferRequests/{requestId}` instead of creating duplicates.
+4. The bot sends a notification card to `TELEGRAM_ADMIN_USER_ID` with inline buttons (**🔄 Duyệt chuyển máy** / **❌ Từ chối**). Fallback admin commands are also available: `/chuyenmay_cho`, `/duyetchuyen <requestId>`, and `/tuchoichuyen <requestId>`.
+5. Only `TELEGRAM_ADMIN_USER_ID` can approve or reject. Approval runs an atomic Firestore transaction that revokes `licenses/{OLD_DEVICE_ID}` (`revokedReason: "transferred_to:<NEW_DEVICE_ID>"`), writes `licenses/{NEW_DEVICE_ID}` with the exact remaining `planId`/`expiresAt`/`isPermanent`/`sourceOrderId`, marks the request `approved`, appends an `auditLogs` record, and notifies the customer.
+
+### Optional SePay bank webhook (`POST /api/webhook/sepay`)
+
+Manual Techcombank review remains the default payment flow. The `POST /api/webhook/sepay` endpoint on `licenseApi` is **disabled by default** and immediately returns HTTP `503` (`{ "error": "sepay_webhook_disabled" }`) without touching Firestore whenever `SEPAY_WEBHOOK_SECRET` is unset or empty.
+
+If switching to a SePay-supported bank later:
+
+1. Configure SePay payment-code recognition with prefix `NVPTT` and a 17-character alphanumeric suffix (matching the app's `NVPTTT` + 16-hex order code).
+2. Set the `SEPAY_WEBHOOK_SECRET` environment variable on `licenseApi` (for example in `license-system/functions/.env.<project-id>` or Cloud Run service configuration; never commit it or expose it in `public/`).
+3. Configure SePay to send incoming transfer webhooks (`transferType: "in"`) to `https://<your-hosting-site>.web.app/api/webhook/sepay` with `Authorization: Apikey <SEPAY_WEBHOOK_SECRET>` (or `X-SePay-Secret: <SEPAY_WEBHOOK_SECRET>`).
+4. Incoming requests verify the shared secret with `crypto.timingSafeEqual` before rate limiting, ignore non-incoming or non-positive transfers (`200 { ignored: true }`), check `webhookTransactions/sepay_<txId>` for replay idempotency (`200 { duplicate: true }`), require `transferAmount >= order.amount` on a `pending` order, and execute order approval + license activation + `auditLogs` atomically in a single Firestore transaction.
 
 ## App build
 
