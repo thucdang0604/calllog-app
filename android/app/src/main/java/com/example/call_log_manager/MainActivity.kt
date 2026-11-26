@@ -332,6 +332,7 @@ class MainActivity: FlutterActivity() {
 
     private fun handleSharedBillIntent(intent: Intent?) {
         if (intent == null || intent.action != Intent.ACTION_SEND) return
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
         val mimeType = intent.type?.lowercase(Locale.ROOT).orEmpty()
         if (!mimeType.startsWith("image/")) return
 

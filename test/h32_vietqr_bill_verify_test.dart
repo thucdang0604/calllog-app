@@ -213,6 +213,71 @@ void main() {
         expect(savedArgs['accountNumber'], '19034108972011');
       },
     );
+
+    testWidgets(
+      'fresh install with empty account keeps Offline Dynamic VietQR switch enabled by default',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 740);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        _messenger.setMockMethodCallHandler(_mainChannel, (call) async {
+          if (call.method == 'getPaymentAccountSettings') {
+            return <String, dynamic>{
+              'bankBin': '',
+              'bankName': '',
+              'bankId': '',
+              'accountNumber': '',
+              'accountName': '',
+              'verified': false,
+              'useOfflineDynamicVietQr': true,
+            };
+          }
+          return null;
+        });
+
+        // Pre-seed empty bank settings while simulating saved bank list unavailable offline ->
+        // also check when account name is typed on fresh install, switch remains ON!
+        await tester.pumpWidget(
+          const MaterialApp(home: PaymentAccountSettingsScreen()),
+        );
+        await tester.pumpAndSettle();
+
+        // When offline bank list fails AND no local account data exists yet, retry screen is shown;
+        // verify with partial local input (e.g. accountName started) that the switch defaults ON.
+        _messenger.setMockMethodCallHandler(_mainChannel, (call) async {
+          if (call.method == 'getPaymentAccountSettings') {
+            return <String, dynamic>{
+              'bankBin': '',
+              'bankName': '',
+              'bankId': '',
+              'accountNumber': '',
+              'accountName': 'NGUYEN VAN MOI',
+              'verified': false,
+              'useOfflineDynamicVietQr': true,
+            };
+          }
+          return null;
+        });
+
+        await tester.pumpWidget(
+          const MaterialApp(
+            key: ValueKey('fresh_install_partial'),
+            home: PaymentAccountSettingsScreen(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final switchFinder = find.byKey(
+          const ValueKey('offline_dynamic_vietqr_switch'),
+        );
+        expect(switchFinder, findsOneWidget);
+        expect(tester.widget<SwitchListTile>(switchFinder).value, isTrue);
+      },
+    );
   });
 
   group('H3.2 BillVerifySheet 3-Factor Checks, Duplicate Guard & Responsive Layout', () {

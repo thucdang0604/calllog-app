@@ -35,11 +35,11 @@ final class BillReceiptVerifier {
     private static final Pattern MULTI_SPACE = Pattern.compile("\\s+");
     private static final Pattern INTERNAL_SEP = Pattern.compile("(?<=[A-Z0-9])[-_]+(?=[A-Z0-9])");
 
-    // Noise stripping before amount extraction
+    // Noise stripping before amount extraction (horizontal whitespace [ \t] only; never cross newlines)
     private static final Pattern INTL_PHONE_PATTERN =
-        Pattern.compile("(?<![A-Za-z0-9])\\+?84(?:[\\s.\\-]?\\d){8,10}(?![A-Za-z0-9])");
+        Pattern.compile("(?<![A-Za-z0-9])\\+?84(?:[ \\t.\\-]?\\d){8,10}(?![A-Za-z0-9])");
     private static final Pattern LOCAL_PHONE_PATTERN =
-        Pattern.compile("(?<![A-Za-z0-9])0(?:[\\s.\\-]?\\d){8,10}(?![A-Za-z0-9])");
+        Pattern.compile("(?<![A-Za-z0-9])0(?:[ \\t.\\-]?\\d){8,10}(?![A-Za-z0-9])");
     private static final Pattern ISO_DATE_PATTERN =
         Pattern.compile("(?<!\\d)\\d{4}[/-]\\d{1,2}[/-]\\d{1,2}(?!\\d)");
     private static final Pattern DMY_DATE_PATTERN =
@@ -51,42 +51,45 @@ final class BillReceiptVerifier {
     private static final Pattern H_TIME_PATTERN =
         Pattern.compile("(?<![A-Za-z0-9])\\d{1,2}[hH]\\d{1,2}(?![A-Za-z0-9])");
 
-    // Strip balance and fee clauses so they do not pollute transfer amount extraction
+    // Strip balance and fee clauses without letting their values cross newlines into transfer amounts
     private static final Pattern BALANCE_OR_FEE_CLAUSE_PATTERN = Pattern.compile(
-        "(?i)(?:\\bso\\s*du(?:\\s*(?:kha\\s*dung|hien\\s*tai|cuoi\\s*ky|vi|tk|tai\\s*khoan))?"
-            + "|\\bbalance(?:\\s*avail(?:able)?)?"
-            + "|\\bphi(?:\\s*(?:giao\\s*dich|chuyen(?:\\s*tien)?|dv|dich\\s*vu))?"
-            + "|\\bfee)\\s*[:=]?\\s*(?:mien\\s*phi\\s*\\(?\\s*)?[+-]?\\s*\\d[\\d.,\\sOo]*\\s*(?:vnd|d\\b)?\\)?"
+        "(?i)(?:\\bso[ \\t]+du(?:[ \\t]+(?:kha[ \\t]+dung|hien[ \\t]+tai|cuoi[ \\t]+ky|vi|tk|tai[ \\t]+khoan))?"
+            + "|\\bbalance(?:[ \\t]+avail(?:able)?)?"
+            + "|\\bphi(?:[ \\t]+(?:giao[ \\t]+dich|chuyen(?:[ \\t]+tien)?|dv|dich[ \\t]+vu))?"
+            + "|\\bfee)"
+            + "[ \\t]*[:=]?[ \\t]*(?:\\r?\\n[ \\t]*)?"
+            + "(?:mien[ \\t]+phi(?:[ \\t]*\\(?(?:[ \\t]*[+-]?[ \\t]*\\d[\\d.,Oo]*(?:[ \\t]+\\d{3})*[ \\t]*(?:vnd|d\\b)?)[ \\t]*\\)?)?"
+            + "|[+-]?[ \\t]*\\d[\\d.,Oo]*(?:[ \\t]+\\d{3})*[ \\t]*(?:vnd|d\\b)?)"
     );
 
-    // Priority 1: Currency-suffixed grouped amounts (handles 155,000 VND / 155.000 đ / 155,000đ / 155 000 VND / O->0 quirk)
+    // Priority 1: Currency-suffixed grouped amounts (handles 155,000 VND / 155.000 đ / 155,000đ / 155 000 VND / O->0 quirk; horizontal whitespace only)
     private static final Pattern CURRENCY_SUFFIX_GROUPED_PATTERN = Pattern.compile(
-        "(?<![A-Za-z0-9])[+-]?\\s*([1-9][0-9Oo]{0,2}(?:[.,][0-9Oo]{3})+(?:[.,]00)?)\\s*(?:vnd|d\\b)"
+        "(?<![A-Za-z0-9])[+-]?[ \\t]*([1-9][0-9Oo]{0,2}(?:[.,][0-9Oo]{3})+(?:[.,]00)?)[ \\t]*(?:vnd|d\\b)"
     );
     private static final Pattern CURRENCY_SUFFIX_SPACED_PATTERN = Pattern.compile(
-        "(?<![A-Za-z0-9])[+-]?\\s*([1-9][0-9Oo]{0,2}(?:\\s+[0-9Oo]{3})+)\\s*(?:vnd|d\\b)"
+        "(?<![A-Za-z0-9])[+-]?[ \\t]*([1-9][0-9Oo]{0,2}(?:[ \\t]+[0-9Oo]{3})+)[ \\t]*(?:vnd|d\\b)"
     );
 
     // Priority 2: Currency-prefixed amounts (e.g. Techcombank "VND 155,000", "VND 155 000", "VND 155000")
     private static final Pattern CURRENCY_PREFIX_PATTERN = Pattern.compile(
-        "(?<![A-Za-z0-9])vnd\\s*[:=]?\\s*[+-]?\\s*([1-9][0-9Oo]{0,2}(?:[.,][0-9Oo]{3})+(?:[.,]00)?|[1-9][0-9Oo]{0,2}(?:\\s+[0-9Oo]{3})+|[1-9][0-9]{2,7})(?![A-Za-z0-9])"
+        "(?<![A-Za-z0-9])vnd[ \\t]*[:=]?[ \\t]*[+-]?[ \\t]*([1-9][0-9Oo]{0,2}(?:[.,][0-9Oo]{3})+(?:[.,]00)?|[1-9][0-9Oo]{0,2}(?:[ \\t]+[0-9Oo]{3})+|[1-9][0-9]{2,7})(?![A-Za-z0-9])"
     );
 
     // Priority 3: Currency-suffixed ungrouped 4..8 digits (explicitly excludes >= 9 digit account/ref numbers)
     private static final Pattern CURRENCY_SUFFIX_PLAIN_PATTERN = Pattern.compile(
-        "(?<![A-Za-z0-9])[+-]?\\s*([1-9][0-9]{3,7})\\s*(?:vnd|d\\b)"
+        "(?<![A-Za-z0-9])[+-]?[ \\t]*([1-9][0-9]{3,7})[ \\t]*(?:vnd|d\\b)"
     );
 
     // Priority 4: Standalone grouped amounts (155,000 / 155.000 / 1,250,000) without currency unit
     private static final Pattern STANDALONE_GROUPED_PATTERN = Pattern.compile(
-        "(?<![A-Za-z0-9.,])[+-]?\\s*([1-9]\\d{0,2}(?:[.,]\\d{3})+)(?:[.,]00)?(?![A-Za-z0-9.,])"
+        "(?<![A-Za-z0-9.,])[+-]?[ \\t]*([1-9]\\d{0,2}(?:[.,]\\d{3})+)(?:[.,]00)?(?![A-Za-z0-9.,])"
     );
 
-    // Account number detection patterns
+    // Account number detection patterns (horizontal whitespace [ \t] only; never merge across newlines)
     private static final Pattern DIGIT_GROUP_TOKEN_PATTERN =
-        Pattern.compile("(?<![A-Za-z0-9])\\d(?:[\\s.\\-]?\\d){5,22}(?![A-Za-z0-9])");
+        Pattern.compile("(?<![A-Za-z0-9])\\d(?:[ \\t.\\-]?\\d){5,22}(?![A-Za-z0-9])");
     private static final Pattern MASKED_ACCOUNT_PATTERN =
-        Pattern.compile("(?<![A-Za-z0-9])(\\d{0,8})\\s*(?:[*xX\\u2022\\u25CF\\u00B7]\\s*){2,}(\\d{4,12})(?![A-Za-z0-9])");
+        Pattern.compile("(?<![A-Za-z0-9])(\\d{0,8})[ \\t]*(?:[*xX\\u2022\\u25CF\\u00B7][ \\t]*){2,}(\\d{4,12})(?![A-Za-z0-9])");
 
     private BillReceiptVerifier() {}
 

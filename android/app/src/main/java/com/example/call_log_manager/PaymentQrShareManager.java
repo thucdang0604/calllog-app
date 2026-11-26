@@ -104,11 +104,7 @@ final class PaymentQrShareManager {
         String accountNumber = prefs.getString("account_number", "");
         String accountName = prefs.getString("account_name", "");
         boolean verified = prefs.getBoolean("verified", false);
-        boolean hasBankAndAccount = VietQrEmvGenerator.sanitizeBankBin(bankBin).length() == 6
-            && !accountNumber.trim().isEmpty();
-        boolean useOfflineDynamicVietQr = prefs.contains(KEY_USE_OFFLINE_DYNAMIC_VIETQR)
-            ? prefs.getBoolean(KEY_USE_OFFLINE_DYNAMIC_VIETQR, true)
-            : hasBankAndAccount;
+        boolean useOfflineDynamicVietQr = prefs.getBoolean(KEY_USE_OFFLINE_DYNAMIC_VIETQR, true);
 
         Map<String, Object> settings = new HashMap<>();
         settings.put("bankName", bankName);
