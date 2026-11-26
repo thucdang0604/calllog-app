@@ -767,6 +767,13 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
     );
   }
 
+  void _handleBackupRestored() {
+    unawaited(AppSettingsService.load(force: true));
+    if (_smsConfigLoadStarted) {
+      unawaited(_loadSmsConfig());
+    }
+  }
+
   Widget _buildDefaultSmsBanner() {
     if (!_isCallLogDefaultSmsApp) return const SizedBox.shrink();
     return ValueListenableBuilder<AppSettings>(
@@ -937,8 +944,10 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
                 ),
                 _LazyKeepAliveTab(
                   shouldBuild: _visitedTabs.contains(2),
-                  builder: (_) =>
-                      const PaymentReconciliationScreen(embedded: true),
+                  builder: (_) => PaymentReconciliationScreen(
+                    embedded: true,
+                    onBackupRestored: _handleBackupRestored,
+                  ),
                 ),
                 _LazyKeepAliveTab(
                   shouldBuild: _visitedTabs.contains(3),
@@ -952,7 +961,9 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
                 ),
                 _LazyKeepAliveTab(
                   shouldBuild: _visitedTabs.contains(4),
-                  builder: (_) => const AppSettingsTab(),
+                  builder: (_) => AppSettingsTab(
+                    onBackupRestored: _handleBackupRestored,
+                  ),
                 ),
               ],
             ),

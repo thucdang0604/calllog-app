@@ -2,11 +2,14 @@ import 'package:flutter/material.dart';
 import '../models/app_settings.dart';
 import '../services/app_settings_service.dart';
 import '../services/floating_window_service.dart';
+import 'full_backup_dialogs.dart';
 import 'tab_guide_banner.dart';
 
 /// Tab "Cài đặt": cấu hình tập trung toàn bộ Độ mờ bong bóng/popup, Âm thanh, Rung và Cảnh báo.
 class AppSettingsTab extends StatefulWidget {
-  const AppSettingsTab({super.key});
+  const AppSettingsTab({super.key, this.onBackupRestored});
+
+  final VoidCallback? onBackupRestored;
 
   @override
   State<AppSettingsTab> createState() => _AppSettingsTabState();
@@ -18,6 +21,7 @@ class _AppSettingsTabState extends State<AppSettingsTab> {
   int _panelOpacity = 95;
   double? _draggingBubbleOpacity;
   double? _draggingPanelOpacity;
+  bool _backupBusy = false;
 
   @override
   void initState() {
@@ -33,6 +37,32 @@ class _AppSettingsTabState extends State<AppSettingsTab> {
       _bubbleOpacity = opacity['bubbleOpacity'] ?? 80;
       _panelOpacity = opacity['panelOpacity'] ?? 95;
     });
+  }
+
+  Future<void> _handleExportBackup() async {
+    if (_backupBusy) return;
+    setState(() => _backupBusy = true);
+    try {
+      await FullBackupService.runExportFlow(context);
+    } finally {
+      if (mounted) setState(() => _backupBusy = false);
+    }
+  }
+
+  Future<void> _handleImportBackup() async {
+    if (_backupBusy) return;
+    setState(() => _backupBusy = true);
+    try {
+      await FullBackupService.runImportFlow(
+        context,
+        onRestored: () async {
+          await _loadFloatingOpacity();
+          widget.onBackupRestored?.call();
+        },
+      );
+    } finally {
+      if (mounted) setState(() => _backupBusy = false);
+    }
   }
 
   Future<void> _confirmReset(BuildContext context) async {
@@ -462,18 +492,94 @@ class _AppSettingsTabState extends State<AppSettingsTab> {
                 ),
               ],
             ),
+            const SizedBox(height: 12),
+
+            // 4. Sao lưu & Chuyển máy (AES-256)
+            _SettingsSectionCard(
+              icon: Icons.backup_outlined,
+              accentColor: Colors.indigo,
+              title: 'Sao lưu & Chuyển máy',
+              subtitle: 'Xuất/nhập toàn bộ dữ liệu có mã hóa mật khẩu AES-256',
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        'Gồm lịch sử đối soát & ảnh POD, mẫu SMS/tài khoản QR, lịch sử quét mã vạch và cài đặt ứng dụng. Không chứa mã máy, gói bản quyền hay tệp ghi âm.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.grey[700],
+                          height: 1.35,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton.icon(
+                              key: const ValueKey('settings_export_backup_button'),
+                              onPressed: _backupBusy ? null : _handleExportBackup,
+                              icon: const Icon(Icons.lock_outline, size: 17),
+                              label: const Text(
+                                'Sao lưu ngay',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: Colors.indigo,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 10,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              key: const ValueKey('settings_import_backup_button'),
+                              onPressed: _backupBusy ? null : _handleImportBackup,
+                              icon: const Icon(Icons.restore_rounded, size: 17),
+                              label: const Text(
+                                'Khôi phục',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.indigo.shade700,
+                                side: BorderSide(color: Colors.indigo.shade300),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 10,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
             const SizedBox(height: 16),
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: const [
                 Icon(Icons.verified, size: 14, color: Colors.blue),
                 SizedBox(width: 6),
-                Text(
-                  'Delivery Support • Thiết kế bởi Thức Đặng',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.blueGrey,
+                Flexible(
+                  child: Text(
+                    'Delivery Support • Thiết kế bởi Thức Đặng',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.blueGrey,
+                    ),
                   ),
                 ),
               ],

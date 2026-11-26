@@ -62,6 +62,8 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
     private static final int SYSTEM_CALL_REC_FOLDER_REQUEST_CODE = 1007;
     private static final int SYSTEM_CALL_REC_MEDIA_PERMISSION_REQUEST_CODE = 1008;
     private static final int BATCH_EXPORT_PAYMENT_PODS_PERMISSION_REQUEST_CODE = 1009;
+    private static final int EXPORT_FULL_BACKUP_REQUEST_CODE = 1010;
+    private static final int IMPORT_FULL_BACKUP_REQUEST_CODE = 1011;
 
     private MethodChannel channel;
     private EventChannel paymentTrackingEvents;
@@ -74,6 +76,9 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
     private Activity activity;
     private ActivityPluginBinding activityBinding;
     private Result pendingPaymentBackupResult;
+    private Result pendingFullBackupResult;
+    private PaymentBackupManager.BackupOptions pendingFullExportOptions;
+    private char[] pendingFullExportPassword;
     private Result pendingPermissionResult;
     private Result pendingIncomingSmsPermissionResult;
     private Result pendingPaymentImagePermissionResult;
@@ -83,7 +88,7 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
     private boolean pendingBatchPodMarkDone = true;
     private final ExecutorService backgroundExecutor = Executors.newFixedThreadPool(3);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final Object barcodeFileLock = new Object();
+    private final Object barcodeFileLock = PaymentBackupManager.BARCODE_FILE_LOCK;
     private BarcodeScanSoundPlayer scanSoundPlayer;
 
     @Override
@@ -196,6 +201,15 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
             pendingPaymentBackupResult.success(null);
             pendingPaymentBackupResult = null;
         }
+        if (pendingFullBackupResult != null) {
+            pendingFullBackupResult.success(null);
+            pendingFullBackupResult = null;
+        }
+        pendingFullExportOptions = null;
+        if (pendingFullExportPassword != null) {
+            BackupCrypto.wipe(pendingFullExportPassword);
+            pendingFullExportPassword = null;
+        }
     }
 
     @Override
@@ -242,6 +256,15 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                 break;
             case "importPaymentBackup":
                 openPaymentBackupPicker(true, result);
+                break;
+            case "exportFullBackup":
+                exportFullBackup(call, result);
+                break;
+            case "importFullBackup":
+                importFullBackup(result);
+                break;
+            case "restoreEncryptedBackup":
+                restoreEncryptedBackup(call, result);
                 break;
             case "getPaymentAccountSettings":
                 result.success(PaymentQrShareManager.getSettings(context));
@@ -801,7 +824,7 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
             result.error("NO_ACTIVITY", "Không mở được màn chọn tệp.", null);
             return;
         }
-        if (pendingPaymentBackupResult != null) {
+        if (pendingPaymentBackupResult != null || pendingFullBackupResult != null) {
             result.error("BACKUP_BUSY", "Đang chọn một tệp sao lưu khác.", null);
             return;
         }
@@ -819,6 +842,139 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
             pendingPaymentBackupResult = null;
             result.error("BACKUP_PICKER_FAILED", "Không mở được màn chọn tệp: " + error.getMessage(), null);
         }
+    }
+
+    private static boolean readBoolArg(MethodCall call, String key, boolean defaultValue) {
+        Boolean value = call.argument(key);
+        return value != null ? value : defaultValue;
+    }
+
+    private void exportFullBackup(MethodCall call, Result result) {
+        if (activity == null) {
+            result.error("NO_ACTIVITY", "Không mở được màn chọn tệp.", null);
+            return;
+        }
+        if (pendingPaymentBackupResult != null || pendingFullBackupResult != null) {
+            result.error("BACKUP_BUSY", "Đang chọn một tệp sao lưu khác.", null);
+            return;
+        }
+
+        PaymentBackupManager.BackupOptions options = new PaymentBackupManager.BackupOptions(
+            readBoolArg(call, "includePayments", true),
+            readBoolArg(call, "includeTemplatesAndAccount", true),
+            readBoolArg(call, "includeBarcodeHistory", true),
+            readBoolArg(call, "includeAppSettings", true)
+        );
+        if (!options.hasAnyCategory()) {
+            result.error("INVALID_ARGUMENTS", "Hãy chọn ít nhất 1 mục để sao lưu.", null);
+            return;
+        }
+
+        String passwordArg = call.argument("password");
+        boolean encrypted = passwordArg != null && !passwordArg.isEmpty();
+        char[] passwordChars = encrypted ? passwordArg.toCharArray() : null;
+
+        String timestamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US)
+            .format(new java.util.Date());
+        String fileName = "nvpttt-backup-" + timestamp + (encrypted ? ".nvpttt" : ".zip");
+        String mimeType = encrypted ? "application/octet-stream" : "application/zip";
+
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(mimeType);
+        intent.putExtra(Intent.EXTRA_TITLE, fileName);
+
+        try {
+            pendingFullBackupResult = result;
+            pendingFullExportOptions = options;
+            pendingFullExportPassword = passwordChars;
+            activity.startActivityForResult(intent, EXPORT_FULL_BACKUP_REQUEST_CODE);
+        } catch (Exception error) {
+            pendingFullBackupResult = null;
+            pendingFullExportOptions = null;
+            pendingFullExportPassword = null;
+            BackupCrypto.wipe(passwordChars);
+            result.error("BACKUP_PICKER_FAILED", "Không mở được màn chọn nơi lưu: " + error.getMessage(), null);
+        }
+    }
+
+    private void importFullBackup(Result result) {
+        if (activity == null) {
+            result.error("NO_ACTIVITY", "Không mở được màn chọn tệp.", null);
+            return;
+        }
+        if (pendingPaymentBackupResult != null || pendingFullBackupResult != null) {
+            result.error("BACKUP_BUSY", "Đang chọn một tệp sao lưu khác.", null);
+            return;
+        }
+
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+        try {
+            pendingFullBackupResult = result;
+            activity.startActivityForResult(intent, IMPORT_FULL_BACKUP_REQUEST_CODE);
+        } catch (Exception error) {
+            pendingFullBackupResult = null;
+            result.error("BACKUP_PICKER_FAILED", "Không mở được màn chọn tệp: " + error.getMessage(), null);
+        }
+    }
+
+    private void restoreEncryptedBackup(MethodCall call, Result result) {
+        final Context appContext = context;
+        if (appContext == null) {
+            result.error("NO_CONTEXT", "Application context is null", null);
+            return;
+        }
+        String uriStr = call.argument("uri");
+        String passwordArg = call.argument("password");
+        if (uriStr == null || uriStr.trim().isEmpty()) {
+            result.error("INVALID_ARGUMENTS", "Thiếu đường dẫn tệp sao lưu.", null);
+            return;
+        }
+        if (passwordArg == null || passwordArg.isEmpty()) {
+            Map<String, Object> missingPwd = new HashMap<>(4);
+            missingPwd.put("wrongPassword", true);
+            missingPwd.put("error", "Sai mật khẩu hoặc tệp sao lưu đã bị hỏng");
+            result.success(missingPwd);
+            return;
+        }
+        final Uri uri = Uri.parse(uriStr.trim());
+        if (!"content".equalsIgnoreCase(uri.getScheme())) {
+            result.error("INVALID_ARGUMENTS", "Đường dẫn tệp sao lưu không hợp lệ.", null);
+            return;
+        }
+
+        final char[] passwordChars = passwordArg.toCharArray();
+        backgroundExecutor.execute(() -> {
+            try {
+                Map<String, Object> summary = PaymentBackupManager.importFullBackup(
+                    appContext,
+                    uri,
+                    passwordChars
+                );
+                summary.put("needsPassword", false);
+                summary.put("wrongPassword", false);
+                summary.put("displayName", PaymentBackupManager.queryDisplayName(appContext, uri));
+                mainHandler.post(() -> result.success(summary));
+            } catch (BackupCrypto.WrongPasswordOrCorruptException authError) {
+                Map<String, Object> failed = new HashMap<>(4);
+                failed.put("wrongPassword", true);
+                failed.put("error", "Sai mật khẩu hoặc tệp sao lưu đã bị hỏng");
+                mainHandler.post(() -> result.success(failed));
+            } catch (Exception error) {
+                Log.e("CallLogManager", "Encrypted full backup restore failed", error);
+                mainHandler.post(() -> result.error(
+                    "FULL_BACKUP_IMPORT_FAILED",
+                    error.getMessage(),
+                    null
+                ));
+            } finally {
+                BackupCrypto.wipe(passwordChars);
+            }
+        });
     }
 
     @Override
@@ -853,6 +1009,101 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                     callRecMainHandler.post(() -> folderResult.success(summary));
                 } catch (Exception e) {
                     callRecMainHandler.post(() -> folderResult.error("PICK_FOLDER_FAILED", e.getMessage(), null));
+                }
+            });
+            return true;
+        }
+        if (requestCode == EXPORT_FULL_BACKUP_REQUEST_CODE) {
+            Result result = pendingFullBackupResult;
+            PaymentBackupManager.BackupOptions options = pendingFullExportOptions;
+            char[] passwordChars = pendingFullExportPassword;
+            pendingFullBackupResult = null;
+            pendingFullExportOptions = null;
+            pendingFullExportPassword = null;
+            if (result == null) {
+                BackupCrypto.wipe(passwordChars);
+                return true;
+            }
+            if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null || context == null) {
+                BackupCrypto.wipe(passwordChars);
+                result.success(null);
+                return true;
+            }
+            final Context appContext = context;
+            final Uri uri = data.getData();
+            backgroundExecutor.execute(() -> {
+                try {
+                    Map<String, Object> summary = PaymentBackupManager.exportFullBackup(
+                        appContext,
+                        uri,
+                        options,
+                        passwordChars
+                    );
+                    summary.put("displayName", PaymentBackupManager.queryDisplayName(appContext, uri));
+                    mainHandler.post(() -> result.success(summary));
+                } catch (Exception error) {
+                    Log.e("CallLogManager", "Full backup export failed", error);
+                    mainHandler.post(() -> result.error(
+                        "FULL_BACKUP_EXPORT_FAILED",
+                        error.getMessage(),
+                        null
+                    ));
+                } finally {
+                    BackupCrypto.wipe(passwordChars);
+                }
+            });
+            return true;
+        }
+        if (requestCode == IMPORT_FULL_BACKUP_REQUEST_CODE) {
+            Result result = pendingFullBackupResult;
+            pendingFullBackupResult = null;
+            if (result == null) return true;
+            if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null || context == null) {
+                result.success(null);
+                return true;
+            }
+            final Context appContext = context;
+            final Uri uri = data.getData();
+            backgroundExecutor.execute(() -> {
+                try {
+                    byte[] prefix = PaymentBackupManager.peekHeaderBytes(
+                        appContext,
+                        uri,
+                        BackupCrypto.MAGIC.length
+                    );
+                    String displayName = PaymentBackupManager.queryDisplayName(appContext, uri);
+                    if (BackupCrypto.isEncryptedMagic(prefix)) {
+                        Map<String, Object> prompt = new HashMap<>(4);
+                        prompt.put("needsPassword", true);
+                        prompt.put("uri", uri.toString());
+                        prompt.put("displayName", displayName);
+                        mainHandler.post(() -> result.success(prompt));
+                        return;
+                    }
+                    if (!BackupCrypto.isZipMagic(prefix)) {
+                        mainHandler.post(() -> result.error(
+                            "INVALID_BACKUP_FILE",
+                            "Tệp đã chọn không phải bản sao lưu hợp lệ (.nvpttt hoặc .zip).",
+                            null
+                        ));
+                        return;
+                    }
+                    Map<String, Object> summary = PaymentBackupManager.importFullBackup(
+                        appContext,
+                        uri,
+                        null
+                    );
+                    summary.put("needsPassword", false);
+                    summary.put("wrongPassword", false);
+                    summary.put("displayName", displayName);
+                    mainHandler.post(() -> result.success(summary));
+                } catch (Exception error) {
+                    Log.e("CallLogManager", "Full backup import failed", error);
+                    mainHandler.post(() -> result.error(
+                        "FULL_BACKUP_IMPORT_FAILED",
+                        error.getMessage(),
+                        null
+                    ));
                 }
             });
             return true;
