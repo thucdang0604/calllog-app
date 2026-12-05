@@ -422,5 +422,117 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'multi-POD record shows order count badge, paged POD gallery, all order codes, and "+ Chụp thêm POD" CTA',
+      (tester) async {
+        tester.view.physicalSize = const Size(420, 840);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final tempDir = Directory.systemTemp.createTempSync('multi_pod_test_');
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+        final pod1 = File('${tempDir.path}/pod_1.png')
+          ..writeAsBytesSync(_oneByOnePng);
+        final pod2 = File('${tempDir.path}/pod_2.png')
+          ..writeAsBytesSync(_oneByOnePng);
+        final pod3 = File('${tempDir.path}/pod_3.png')
+          ..writeAsBytesSync(_oneByOnePng);
+
+        final calls = <MethodCall>[];
+        final records = <Map<String, dynamic>>[
+          {
+            'id': 'rec_multi_6',
+            'channel': 'sms',
+            'phone': '0977888999',
+            'amount': '235.000',
+            'sentAt': 1700000060000,
+            'status': 'pending',
+            'smsStatus': 'sent',
+            'orderCode': 'GYA001',
+            'orderCount': 3,
+            'imagePath': pod1.path,
+            'capturedAt': 1700000063000,
+            'podItems': [
+              {
+                'orderCode': 'GYA001',
+                'imagePath': pod1.path,
+                'capturedAt': 1700000061000,
+              },
+              {
+                'orderCode': 'GYA002',
+                'imagePath': pod2.path,
+                'capturedAt': 1700000062000,
+              },
+              {
+                'orderCode': 'GYA003',
+                'imagePath': pod3.path,
+                'capturedAt': 1700000063000,
+              },
+            ],
+          },
+        ];
+
+        _messenger.setMockMethodCallHandler(_mainChannel, (call) async {
+          calls.add(call);
+          if (call.method == 'getPaymentTrackingRecords') {
+            return records;
+          }
+          if (call.method == 'recapturePaymentOrder') {
+            return true;
+          }
+          return null;
+        });
+
+        await tester.pumpWidget(
+          const MaterialApp(home: PaymentReconciliationScreen()),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('payment_multi_order_badge_rec_multi_6')),
+          findsOneWidget,
+        );
+        expect(find.text('3 đơn'), findsOneWidget);
+        expect(find.text('Mã đơn: GYA001 (+2)'), findsOneWidget);
+
+        await tester.tap(find.text('0977888999'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Đơn GYA001 (3 đơn)'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('payment_detail_pod_gallery_bar')),
+          findsOneWidget,
+        );
+        expect(find.text('POD 1/3 · GYA001'), findsOneWidget);
+        expect(find.text('Tải cả 3 ảnh POD & Hoàn tất'), findsOneWidget);
+
+        // Switch to 2nd POD photo in gallery
+        await tester.tap(find.byKey(const ValueKey('payment_detail_pod_next_btn')));
+        await tester.pumpAndSettle();
+        expect(find.text('POD 2/3 · GYA002'), findsOneWidget);
+
+        // Tap "+ Chụp thêm POD" CTA -> invokes recapturePaymentOrder with appendPod: true
+        await tester.tap(find.byKey(const ValueKey('payment_detail_append_pod_btn')));
+        await tester.pumpAndSettle();
+
+        final appendCalls = calls
+            .where((c) => c.method == 'recapturePaymentOrder')
+            .toList();
+        expect(appendCalls, hasLength(1));
+        expect(appendCalls.single.arguments, {
+          'id': 'rec_multi_6',
+          'appendPod': true,
+        });
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

@@ -42,6 +42,15 @@ object AppSettingsStore {
         BoolSettingSpec("callRecordingSetupWarningEnabled", "app_setting_call_rec_setup_warning", true),
         BoolSettingSpec("callRecordingSilenceWarningEnabled", "app_setting_call_rec_silence_warning", true),
         BoolSettingSpec("autoCheckUpdateEnabled", "app_setting_auto_check_update", true),
+        // Tùy chỉnh nút trên Popup (4 tính năng sẵn có mặc định bật; 4 phím ghim nhanh mặc định tắt)
+        BoolSettingSpec("popupShowCallUpdate", "app_setting_popup_show_call_update", true),
+        BoolSettingSpec("popupShowQuickMessage", "app_setting_popup_show_quick_message", true),
+        BoolSettingSpec("popupShowPaymentQueue", "app_setting_popup_show_payment_queue", true),
+        BoolSettingSpec("popupShowTimeMark", "app_setting_popup_show_timemark", true),
+        BoolSettingSpec("popupPinBarcodeScan", "app_setting_popup_pin_barcode_scan", false),
+        BoolSettingSpec("popupPinBillVerify", "app_setting_popup_pin_bill_verify", false),
+        BoolSettingSpec("popupPinShiftSummary", "app_setting_popup_pin_shift_summary", false),
+        BoolSettingSpec("popupPinCallRecordings", "app_setting_popup_pin_call_recordings", false),
     )
 
     private val specByMapKey: Map<String, BoolSettingSpec> = boolSpecs.associateBy { it.mapKey }
@@ -140,4 +149,36 @@ object AppSettingsStore {
     @JvmStatic
     fun isCallRecordingSilenceWarningEnabled(context: Context): Boolean =
         getBool(context, "callRecordingSilenceWarningEnabled")
+
+    @JvmStatic
+    fun isPopupShowCallUpdate(context: Context): Boolean =
+        getBool(context, "popupShowCallUpdate")
+
+    @JvmStatic
+    fun isPopupShowQuickMessage(context: Context): Boolean =
+        getBool(context, "popupShowQuickMessage")
+
+    @JvmStatic
+    fun isPopupShowPaymentQueue(context: Context): Boolean =
+        getBool(context, "popupShowPaymentQueue")
+
+    @JvmStatic
+    fun isPopupShowTimeMark(context: Context): Boolean =
+        getBool(context, "popupShowTimeMark")
+
+    @JvmStatic
+    fun isPopupPinBarcodeScan(context: Context): Boolean =
+        getBool(context, "popupPinBarcodeScan")
+
+    @JvmStatic
+    fun isPopupPinBillVerify(context: Context): Boolean =
+        getBool(context, "popupPinBillVerify")
+
+    @JvmStatic
+    fun isPopupPinShiftSummary(context: Context): Boolean =
+        getBool(context, "popupPinShiftSummary")
+
+    @JvmStatic
+    fun isPopupPinCallRecordings(context: Context): Boolean =
+        getBool(context, "popupPinCallRecordings")
 }

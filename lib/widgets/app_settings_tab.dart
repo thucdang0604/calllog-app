@@ -71,7 +71,7 @@ class _AppSettingsTabState extends State<AppSettingsTab> {
       builder: (ctx) => AlertDialog(
         title: const Text('Khôi phục cài đặt mặc định?'),
         content: const Text(
-          'Toàn bộ tùy chọn độ mờ bong bóng/popup, âm thanh, rung và cảnh báo sẽ được đưa về mặc định ban đầu.',
+          'Toàn bộ tùy chọn độ mờ bong bóng/popup, tùy chỉnh nút popup, âm thanh, rung và cảnh báo sẽ được đưa về mặc định ban đầu.',
         ),
         actions: [
           TextButton(
@@ -241,6 +241,116 @@ class _AppSettingsTabState extends State<AppSettingsTab> {
                     });
                     FloatingWindowService.setFloatingOpacity(panelOpacity: nextInt);
                   },
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+
+            // 1b. Tùy chỉnh nút trên Popup (bật/tắt tính năng sẵn có + ghim lối tắt)
+            _SettingsSectionCard(
+              icon: Icons.tune_rounded,
+              accentColor: Colors.cyan.shade700,
+              title: 'Tùy chỉnh nút trên Popup',
+              subtitle: 'Ẩn bớt nút ít dùng để mở rộng diện tích hiển thị hoặc ghim nhanh tính năng hay dùng',
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 2),
+                  child: Text(
+                    'Tính năng sẵn có trên popup',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.cyan.shade800,
+                    ),
+                  ),
+                ),
+                _buildSwitchTile(
+                  tileKey: const ValueKey('switch_popup_show_call_update'),
+                  title: 'Nút tia sét ⚡ (cập nhật cuộc gọi)',
+                  subtitle:
+                      'Ẩn cả nút ⚡ trên thanh tiêu đề và từng dòng cuộc gọi để tăng độ rộng hiển thị SĐT',
+                  value: settings.popupShowCallUpdate,
+                  onChanged: (v) => AppSettingsService.update(
+                    settings.copyWith(popupShowCallUpdate: v),
+                  ),
+                ),
+                _buildSwitchTile(
+                  tileKey: const ValueKey('switch_popup_show_quick_message'),
+                  title: 'Nút nhắn tin nhanh ✉',
+                  subtitle:
+                      'Tạm tắt nút nhắn SMS/Zalo trên từng dòng cuộc gọi khi chưa dùng tới',
+                  value: settings.popupShowQuickMessage,
+                  onChanged: (v) => AppSettingsService.update(
+                    settings.copyWith(popupShowQuickMessage: v),
+                  ),
+                ),
+                _buildSwitchTile(
+                  tileKey: const ValueKey('switch_popup_show_payment_queue'),
+                  title: 'Nút Chờ chuyển khoản (₫)',
+                  subtitle:
+                      'Hiện nút xem danh sách khoản chờ chuyển khoản ngay trên thanh tiêu đề popup',
+                  value: settings.popupShowPaymentQueue,
+                  onChanged: (v) => AppSettingsService.update(
+                    settings.copyWith(popupShowPaymentQueue: v),
+                  ),
+                ),
+                _buildSwitchTile(
+                  tileKey: const ValueKey('switch_popup_show_timemark'),
+                  title: 'Nút chụp ảnh TimeMark (📷)',
+                  subtitle:
+                      'Hiện nút mở nhanh camera đóng dấu thời gian TimeMark trên thanh tiêu đề',
+                  value: settings.popupShowTimeMark,
+                  onChanged: (v) => AppSettingsService.update(
+                    settings.copyWith(popupShowTimeMark: v),
+                  ),
+                ),
+                const Divider(height: 1),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 2),
+                  child: Text(
+                    'Ghim thêm lối tắt nhanh lên thanh tiêu đề',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.cyan.shade800,
+                    ),
+                  ),
+                ),
+                _buildSwitchTile(
+                  tileKey: const ValueKey('switch_popup_pin_barcode_scan'),
+                  title: 'Ghim Quét mã vạch (▦)',
+                  subtitle: 'Mở nhanh màn hình quét và lưu lịch sử mã vận đơn',
+                  value: settings.popupPinBarcodeScan,
+                  onChanged: (v) => AppSettingsService.update(
+                    settings.copyWith(popupPinBarcodeScan: v),
+                  ),
+                ),
+                _buildSwitchTile(
+                  tileKey: const ValueKey('switch_popup_pin_bill_verify'),
+                  title: 'Ghim Đối chiếu ảnh bill (🧾)',
+                  subtitle: 'Mở nhanh chọn ảnh bill chuyển khoản để kiểm tra khớp đơn',
+                  value: settings.popupPinBillVerify,
+                  onChanged: (v) => AppSettingsService.update(
+                    settings.copyWith(popupPinBillVerify: v),
+                  ),
+                ),
+                _buildSwitchTile(
+                  tileKey: const ValueKey('switch_popup_pin_shift_summary'),
+                  title: 'Ghim Báo cáo cuối ca (📊)',
+                  subtitle: 'Mở nhanh tổng kết thu hộ và đối soát cuối ca',
+                  value: settings.popupPinShiftSummary,
+                  onChanged: (v) => AppSettingsService.update(
+                    settings.copyWith(popupPinShiftSummary: v),
+                  ),
+                ),
+                _buildSwitchTile(
+                  tileKey: const ValueKey('switch_popup_pin_call_recordings'),
+                  title: 'Ghim Ghi âm cuộc gọi (🎙)',
+                  subtitle: 'Mở nhanh danh sách ghi âm cuộc gọi trên thiết bị',
+                  value: settings.popupPinCallRecordings,
+                  onChanged: (v) => AppSettingsService.update(
+                    settings.copyWith(popupPinCallRecordings: v),
+                  ),
                 ),
               ],
             ),
@@ -711,6 +821,7 @@ class _AppSettingsTabState extends State<AppSettingsTab> {
   }
 
   Widget _buildSwitchTile({
+    Key? tileKey,
     required String title,
     required String subtitle,
     required bool value,
@@ -720,6 +831,7 @@ class _AppSettingsTabState extends State<AppSettingsTab> {
     return Opacity(
       opacity: enabled ? 1.0 : 0.45,
       child: SwitchListTile.adaptive(
+        key: tileKey,
         dense: false,
         contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
         title: Text(

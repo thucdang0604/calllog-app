@@ -30,6 +30,14 @@ class AppSettings {
     this.callRecordingSetupWarningEnabled = true,
     this.callRecordingSilenceWarningEnabled = true,
     this.autoCheckUpdateEnabled = true,
+    this.popupShowCallUpdate = true,
+    this.popupShowQuickMessage = true,
+    this.popupShowPaymentQueue = true,
+    this.popupShowTimeMark = true,
+    this.popupPinBarcodeScan = false,
+    this.popupPinBillVerify = false,
+    this.popupPinShiftSummary = false,
+    this.popupPinCallRecordings = false,
   });
 
   // Âm thanh
@@ -55,6 +63,16 @@ class AppSettings {
   final bool callRecordingSetupWarningEnabled;
   final bool callRecordingSilenceWarningEnabled;
   final bool autoCheckUpdateEnabled;
+
+  // Tùy chỉnh nút trên Popup
+  final bool popupShowCallUpdate;
+  final bool popupShowQuickMessage;
+  final bool popupShowPaymentQueue;
+  final bool popupShowTimeMark;
+  final bool popupPinBarcodeScan;
+  final bool popupPinBillVerify;
+  final bool popupPinShiftSummary;
+  final bool popupPinCallRecordings;
 
   bool isBarcodeSoundActiveFor(String outcome) {
     if (!soundMasterEnabled || !barcodeSoundEnabled) return false;
@@ -117,6 +135,14 @@ class AppSettings {
       callRecordingSetupWarningEnabled: readBool('callRecordingSetupWarningEnabled', true),
       callRecordingSilenceWarningEnabled: readBool('callRecordingSilenceWarningEnabled', true),
       autoCheckUpdateEnabled: readBool('autoCheckUpdateEnabled', true),
+      popupShowCallUpdate: readBool('popupShowCallUpdate', true),
+      popupShowQuickMessage: readBool('popupShowQuickMessage', true),
+      popupShowPaymentQueue: readBool('popupShowPaymentQueue', true),
+      popupShowTimeMark: readBool('popupShowTimeMark', true),
+      popupPinBarcodeScan: readBool('popupPinBarcodeScan', false),
+      popupPinBillVerify: readBool('popupPinBillVerify', false),
+      popupPinShiftSummary: readBool('popupPinShiftSummary', false),
+      popupPinCallRecordings: readBool('popupPinCallRecordings', false),
     );
   }
 
@@ -139,6 +165,14 @@ class AppSettings {
         'callRecordingSetupWarningEnabled': callRecordingSetupWarningEnabled,
         'callRecordingSilenceWarningEnabled': callRecordingSilenceWarningEnabled,
         'autoCheckUpdateEnabled': autoCheckUpdateEnabled,
+        'popupShowCallUpdate': popupShowCallUpdate,
+        'popupShowQuickMessage': popupShowQuickMessage,
+        'popupShowPaymentQueue': popupShowPaymentQueue,
+        'popupShowTimeMark': popupShowTimeMark,
+        'popupPinBarcodeScan': popupPinBarcodeScan,
+        'popupPinBillVerify': popupPinBillVerify,
+        'popupPinShiftSummary': popupPinShiftSummary,
+        'popupPinCallRecordings': popupPinCallRecordings,
       };
 
   AppSettings copyWith({
@@ -160,6 +194,14 @@ class AppSettings {
     bool? callRecordingSetupWarningEnabled,
     bool? callRecordingSilenceWarningEnabled,
     bool? autoCheckUpdateEnabled,
+    bool? popupShowCallUpdate,
+    bool? popupShowQuickMessage,
+    bool? popupShowPaymentQueue,
+    bool? popupShowTimeMark,
+    bool? popupPinBarcodeScan,
+    bool? popupPinBillVerify,
+    bool? popupPinShiftSummary,
+    bool? popupPinCallRecordings,
   }) {
     return AppSettings(
       soundMasterEnabled: soundMasterEnabled ?? this.soundMasterEnabled,
@@ -184,6 +226,14 @@ class AppSettings {
       callRecordingSilenceWarningEnabled:
           callRecordingSilenceWarningEnabled ?? this.callRecordingSilenceWarningEnabled,
       autoCheckUpdateEnabled: autoCheckUpdateEnabled ?? this.autoCheckUpdateEnabled,
+      popupShowCallUpdate: popupShowCallUpdate ?? this.popupShowCallUpdate,
+      popupShowQuickMessage: popupShowQuickMessage ?? this.popupShowQuickMessage,
+      popupShowPaymentQueue: popupShowPaymentQueue ?? this.popupShowPaymentQueue,
+      popupShowTimeMark: popupShowTimeMark ?? this.popupShowTimeMark,
+      popupPinBarcodeScan: popupPinBarcodeScan ?? this.popupPinBarcodeScan,
+      popupPinBillVerify: popupPinBillVerify ?? this.popupPinBillVerify,
+      popupPinShiftSummary: popupPinShiftSummary ?? this.popupPinShiftSummary,
+      popupPinCallRecordings: popupPinCallRecordings ?? this.popupPinCallRecordings,
     );
   }
 
@@ -209,10 +259,18 @@ class AppSettings {
           defaultSmsWarningEnabled == other.defaultSmsWarningEnabled &&
           callRecordingSetupWarningEnabled == other.callRecordingSetupWarningEnabled &&
           callRecordingSilenceWarningEnabled == other.callRecordingSilenceWarningEnabled &&
-          autoCheckUpdateEnabled == other.autoCheckUpdateEnabled;
+          autoCheckUpdateEnabled == other.autoCheckUpdateEnabled &&
+          popupShowCallUpdate == other.popupShowCallUpdate &&
+          popupShowQuickMessage == other.popupShowQuickMessage &&
+          popupShowPaymentQueue == other.popupShowPaymentQueue &&
+          popupShowTimeMark == other.popupShowTimeMark &&
+          popupPinBarcodeScan == other.popupPinBarcodeScan &&
+          popupPinBillVerify == other.popupPinBillVerify &&
+          popupPinShiftSummary == other.popupPinShiftSummary &&
+          popupPinCallRecordings == other.popupPinCallRecordings;
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll(<Object?>[
         soundMasterEnabled,
         barcodeSoundEnabled,
         barcodeSoundVolume,
@@ -231,5 +289,13 @@ class AppSettings {
         callRecordingSetupWarningEnabled,
         callRecordingSilenceWarningEnabled,
         autoCheckUpdateEnabled,
-      );
+        popupShowCallUpdate,
+        popupShowQuickMessage,
+        popupShowPaymentQueue,
+        popupShowTimeMark,
+        popupPinBarcodeScan,
+        popupPinBillVerify,
+        popupPinShiftSummary,
+        popupPinCallRecordings,
+      ]);
 }

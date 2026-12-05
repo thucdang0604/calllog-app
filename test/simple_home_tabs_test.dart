@@ -201,6 +201,8 @@ void main() {
       250,
       scrollable: settingsScroll,
     );
+    await tester.ensureVisible(find.text('Âm thanh phản hồi chung'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Âm thanh phản hồi chung'));
     await tester.pumpAndSettle();
     expect(savedSettingsPayloads, isNotEmpty);

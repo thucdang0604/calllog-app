@@ -21,8 +21,12 @@ import java.util.regex.Pattern;
  */
 final class BankNotificationMatcher {
     static final String SOURCE_NOTIFICATION = "notification";
+    static final String REASON_MEMO_AND_AMOUNT = "memo_and_amount";
+    static final String REASON_MEMO_AMOUNT_DIFF = "memo_amount_diff";
     static final String REASON_AMOUNT_AND_ORDER_CODE = "amount_and_order_code";
     static final String REASON_AMOUNT_AND_PHONE = "amount_and_phone";
+    static final String REASON_ORDER_CODE_AMOUNT_DIFF = "order_code_amount_diff";
+    static final String REASON_PHONE_AMOUNT_DIFF = "phone_amount_diff";
     static final String REASON_AMOUNT_ONLY = "amount_only";
     static final int MAX_SNIPPET_LENGTH = 220;
 
@@ -124,7 +128,7 @@ final class BankNotificationMatcher {
 
     // Memo boundary split (horizontal whitespace inside labels; allows line-start boundary).
     private static final Pattern MEMO_SPLIT_PATTERN = Pattern.compile(
-        "(?i)(?:^|[\\r\\n \\t|.,;])(?:nd|noi[ \\t]+dung|loi[ \\t]+nhan|ghi[ \\t]*chu|content|remark|mo[ \\t]+ta|ref)\\b[ \\t]*(?:[:|.]|[ \\t]+(?=[A-Za-z0-9]))"
+        "(?i)(?:^|[\\r\\n \\t|.,;])(?:nd|noi[ \\t]+dung|loi[ \\t]+nhan|tin[ \\t]+nhan|dien[ \\t]+giai|chi[ \\t]+tiet|ghi[ \\t]*chu|content|remark|mo[ \\t]+ta|ref)\\b[ \\t]*(?:[:|.]|[ \\t]+(?=[A-Za-z0-9]))"
     );
 
     // Balance stripping (strictly horizontal whitespace [ \t] so "Biến động số dư\n+155,000 VND"
@@ -143,7 +147,7 @@ final class BankNotificationMatcher {
             + "|\\b(?:avail(?:able)?[ \\t]+)?balance(?:[ \\t]+avail(?:able)?)?"
             + "|\\bsdkd|\\bsdck|\\bsdht|\\bsd(?![ \\t]*tk\\b))"
             + "[ \\t]*[:=]?[ \\t]*"
-            + "[+-]?[ \\t]*(?:0(?:[.,]00)?(?![0-9])"
+            + "[+-]?[ \\t]*(?:vnd[ \\t]*)?(?:0(?:[.,]00)?(?![0-9])"
             + "|[1-9]\\d{0,2}(?:[.,]\\d{3})+(?:[.,]00)?"
             + "|[1-9]\\d{0,8}(?![0-9]|[*xX\\u2022\\u25CF\\u00B7]|[ \\t]+(?:thay[ \\t]+doi|vua|tang|giam|cua|luc|ngay)\\b|[ \\t]*[+-][ \\t]*\\d))"
             + "[ \\t]*(?:vnd|d\\b)?)"
@@ -151,11 +155,11 @@ final class BankNotificationMatcher {
             + "(?:" + FOLDED_BALANCE_NOT_HEADER
             + "\\bso[ \\t]+du[ \\t]+(?:tk|tai[ \\t]+khoan)"
             + "(?:"
-            + "[ \\t]*[:=][ \\t]*[+-]?[ \\t]*(?:0(?:[.,]00)?(?![0-9])"
+            + "[ \\t]*[:=][ \\t]*[+-]?[ \\t]*(?:vnd[ \\t]*)?(?:0(?:[.,]00)?(?![0-9])"
             + "|[1-9]\\d{0,2}(?:[.,]\\d{3})+(?:[.,]00)?"
             + "|[1-9]\\d{0,8}(?![0-9]|[*xX\\u2022\\u25CF\\u00B7]|[ \\t]+(?:thay[ \\t]+doi|vua|tang|giam|cua|luc|ngay)\\b|[ \\t]*[+-][ \\t]*\\d))"
             + "[ \\t]*(?:vnd|d\\b)?"
-            + "|[ \\t]+[+-]?[ \\t]*(?:[1-9]\\d{0,2}(?:[.,]\\d{3})+(?:[.,]00)?[ \\t]*(?:vnd|d\\b)?"
+            + "|[ \\t]+[+-]?[ \\t]*(?:vnd[ \\t]*)?(?:[1-9]\\d{0,2}(?:[.,]\\d{3})+(?:[.,]00)?[ \\t]*(?:vnd|d\\b)?"
             + "|(?:0(?:[.,]00)?(?![0-9])|[1-9]\\d{0,8}(?![0-9]))[ \\t]*(?:vnd|d\\b))"
             + "))"
             + ")"
@@ -168,7 +172,7 @@ final class BankNotificationMatcher {
             + "|\\b(?:avail(?:able)?[ \\t]+)?balance(?:[ \\t]+avail(?:able)?)?"
             + "|\\bsdkd|\\bsdck|\\bsdht|\\bsd(?![ \\t]*tk\\b))"
             + "[ \\t]*[:=]?[ \\t]*"
-            + "[+-]?[ \\t]*(?:0(?:[.,]00)?(?![0-9])"
+            + "[+-]?[ \\t]*(?:vn[dđ][ \\t]*)?(?:0(?:[.,]00)?(?![0-9])"
             + "|[1-9]\\d{0,2}(?:[.,]\\d{3})+(?:[.,]00)?"
             + "|[1-9]\\d{0,8}(?![0-9]|[*xX\\u2022\\u25CF\\u00B7]|[ \\t]+(?:thay[ \\t]+[dđ][oóòỏõọôốồổỗộ]i|v[uúùủũụưứừửữự]a|t[aáàảãạăắằẳẵặ]ng|gi[aáàảãạ]m|c[uúùủũụ]a|l[uúùủũụ]c|ng[aáàảãạ]y)\\b|[ \\t]*[+-][ \\t]*\\d))"
             + "[ \\t]*(?:vn[dđ]|[dđ]\\b|\\u20AB)?)"
@@ -176,19 +180,22 @@ final class BankNotificationMatcher {
             + "(?:" + RAW_BALANCE_NOT_HEADER
             + "\\bs[oóòỏõọôốồổỗộ][ \\t]+d[uúùủũụưứừửữự][ \\t]+(?:tk|t[aáàảãạ]i[ \\t]+kho[aáàảãạ]n)"
             + "(?:"
-            + "[ \\t]*[:=][ \\t]*[+-]?[ \\t]*(?:0(?:[.,]00)?(?![0-9])"
+            + "[ \\t]*[:=][ \\t]*[+-]?[ \\t]*(?:vn[dđ][ \\t]*)?(?:0(?:[.,]00)?(?![0-9])"
             + "|[1-9]\\d{0,2}(?:[.,]\\d{3})+(?:[.,]00)?"
             + "|[1-9]\\d{0,8}(?![0-9]|[*xX\\u2022\\u25CF\\u00B7]|[ \\t]+(?:thay[ \\t]+[dđ][oóòỏõọôốồổỗộ]i|v[uúùủũụưứừửữự]a|t[aáàảãạăắằẳẵặ]ng|gi[aáàảãạ]m|c[uúùủũụ]a|l[uúùủũụ]c|ng[aáàảãạ]y)\\b|[ \\t]*[+-][ \\t]*\\d))"
             + "[ \\t]*(?:vn[dđ]|[dđ]\\b|\\u20AB)?"
-            + "|[ \\t]+[+-]?[ \\t]*(?:[1-9]\\d{0,2}(?:[.,]\\d{3})+(?:[.,]00)?[ \\t]*(?:vn[dđ]|[dđ]\\b|\\u20AB)?"
+            + "|[ \\t]+[+-]?[ \\t]*(?:vn[dđ][ \\t]*)?(?:[1-9]\\d{0,2}(?:[.,]\\d{3})+(?:[.,]00)?[ \\t]*(?:vn[dđ]|[dđ]\\b|\\u20AB)?"
             + "|(?:0(?:[.,]00)?(?![0-9])|[1-9]\\d{0,8}(?![0-9]))[ \\t]*(?:vn[dđ]|[dđ]\\b|\\u20AB))"
             + "))"
             + ")"
     );
 
-    // Checking account phrase ("tài khoản thanh toán" / "tk thanh toán") must not falsely trigger debit rejection.
+    // Checking account phrase ("tài khoản thanh toán" / "tk thanh toán") and incoming credit success
+    // phrases ("nhận chuyển khoản thành công" / "nhận tiền thành công") must not trigger debit rejection.
     private static final Pattern CHECKING_ACCOUNT_PHRASE =
         Pattern.compile("(?i)\\b(?:tai[ \\t]+khoan|tk)[ \\t]+thanh[ \\t]+toan\\b");
+    private static final Pattern INCOMING_SUCCESS_PHRASE =
+        Pattern.compile("(?i)\\bnhan[ \\t]+(?:chuyen[ \\t]+(?:khoan|tien)|tien)[ \\t]+thanh[ \\t]+cong\\b");
 
     // Debit signals (horizontal whitespace only).
     private static final Pattern DEBIT_MINUS_PATTERN = Pattern.compile(
@@ -201,12 +208,20 @@ final class BankNotificationMatcher {
             + ")"
     );
 
-    private static final Pattern DEBIT_KEYWORD_PATTERN = Pattern.compile(
-        "(?i)(?:\\bgiam\\b|\\btru\\b|\\bbi[ \\t]+tru\\b|\\bthanh[ \\t]+toan\\b"
-            + "|\\brut[ \\t]+tien\\b|\\bchuyen[ \\t]+tien[ \\t]+thanh[ \\t]+cong\\b"
+    // Hard debit verbs ALWAYS reject (even if a '+' appears elsewhere).
+    private static final Pattern HARD_DEBIT_KEYWORD_PATTERN = Pattern.compile(
+        "(?i)(?:\\bgiam\\b|\\btru\\b|\\bbi[ \\t]+tru\\b|\\brut[ \\t]+tien\\b"
+            + "|\\bchuyen[ \\t]+di\\b|\\bghi[ \\t]+no\\b|\\bchi[ \\t]+tieu\\b"
+            + "|\\bdebit\\b|\\bwithdrawn\\b)"
+    );
+
+    // Soft debit phrases reject when there is no explicit '+' credit signal or when they appear
+    // BEFORE the first '+' credit amount (so unlabeled customer memos after "+155,000 VND" like
+    // "NGUYEN VAN A gui tien" / "thanh toan don hang" never falsely block valid credits).
+    private static final Pattern SOFT_DEBIT_KEYWORD_PATTERN = Pattern.compile(
+        "(?i)(?:\\bthanh[ \\t]+toan\\b|\\bchuyen[ \\t]+tien[ \\t]+thanh[ \\t]+cong\\b"
             + "|\\bchuyen[ \\t]+khoan[ \\t]+thanh[ \\t]+cong\\b|\\bda[ \\t]+chuyen\\b"
-            + "|\\bchuyen[ \\t]+di\\b|\\bgui[ \\t]+tien\\b|\\bghi[ \\t]+no\\b"
-            + "|\\bchi[ \\t]+tieu\\b|\\bdebit\\b|\\bwithdrawn\\b|\\bpayment[ \\t]+success\\b)"
+            + "|\\bgui[ \\t]+tien\\b|\\bpayment[ \\t]+success\\b)"
     );
 
     // Strict incoming credit amount patterns (horizontal whitespace only).
@@ -218,12 +233,21 @@ final class BankNotificationMatcher {
     );
 
     private static final Pattern CREDIT_VERB_PATTERN = Pattern.compile(
-        "(?i)(?:\\btang\\b|\\bnhan[ \\t]+duoc\\b|\\bvua[ \\t]+nhan\\b|\\bda[ \\t]+nhan(?:[ \\t]+duoc)?\\b"
+        "(?i)(?:"
+            + "(?:\\btang\\b|\\bnhan[ \\t]+duoc\\b|\\bvua[ \\t]+nhan\\b|\\bda[ \\t]+nhan(?:[ \\t]+duoc)?\\b"
+            + "|\\bnhan[ \\t]+chuyen[ \\t]+(?:khoan|tien)(?:[ \\t]+thanh[ \\t]+cong)?\\b"
             + "|\\bnhan[ \\t]+tien(?:[ \\t]+thanh[ \\t]+cong)?\\b"
-            + "|\\bduoc[ \\t]+cong\\b|\\bcong[ \\t]+tien\\b|\\bghi[ \\t]+co\\b)"
+            + "|\\bduoc[ \\t]+cong\\b|\\bcong[ \\t]+tien\\b|\\bghi[ \\t]+co\\b"
+            + "|\\bcredited(?:[ \\t]+(?:with|amount))?\\b|\\breceived(?:[ \\t]+(?:amount|transfer|payment))?\\b)"
             + "[ \\t]*(?:so[ \\t]+tien[ \\t]*)?[:+]?[ \\t]*(?:vnd[ \\t]*)?"
             + "([1-9]\\d{0,2}(?:[.,]\\d{3})+|[1-9]\\d{0,2}(?:[ \\t]+\\d{3})+(?=[ \\t]*(?:vnd|d\\b))|[1-9]\\d{2,8}(?![0-9]))"
             + "(?:[.,]00\\b)?(?:[ \\t]*(?:vnd|d\\b))?"
+            + "|"
+            + "\\bnhan\\b[ \\t]*(?:so[ \\t]+tien[ \\t]*)?[:+]?[ \\t]*"
+            + "(?:vnd[ \\t]*([1-9]\\d{0,2}(?:[.,]\\d{3})+|[1-9]\\d{2,8}(?![0-9]))"
+            + "|([1-9]\\d{0,2}(?:[.,]\\d{3})+)(?:[.,]00\\b)?(?:[ \\t]*(?:vnd|d\\b))?"
+            + "|([1-9]\\d{0,2}(?:[ \\t]+\\d{3})+|[1-9]\\d{2,8})[ \\t]*(?:vnd|d\\b))"
+            + ")"
     );
 
     // Receiving STK extraction patterns (horizontal whitespace only, except after explicit ':').
@@ -248,9 +272,19 @@ final class BankNotificationMatcher {
         "(?<![A-Z0-9])[+-]?[ \\t]*(?:\\d+(?:[.,]\\d{1,3})?[ \\t]*(?:K\\d{0,3}|TR\\d{0,6}|TRIEU|NGHIN|NGAN|VND|D\\b)|\\d{1,3}(?:[.,]\\d{3})+)(?![A-Z0-9])"
     );
 
+    // Full 4-digit-year dates (e.g. 29-11-2026, 2026/11/29, 29.11.2026) stripped before
+    // transfer-memo matching so a bank header like "29-11-2026 16:58:31" can never collide
+    // with a memo whose phone ends in "2026" ("2026 - 16-58-31").
+    private static final Pattern FULL_YEAR_DATE_PATTERN = Pattern.compile(
+        "(?<!\\d)(?:\\d{1,2}[/.\\-]\\d{1,2}[/.\\-](?:19|20)\\d{2}|(?:19|20)\\d{2}[/.\\-]\\d{1,2}[/.\\-]\\d{1,2})(?!\\d)"
+    );
+    private static final Pattern NON_ALNUM_SPLIT = Pattern.compile("[^A-Z0-9]+");
+
     // Candidate phone / trailing digit token extraction (horizontal whitespace only).
     private static final Pattern PHONE_GROUP_TOKEN_PATTERN =
         Pattern.compile("(?<![A-Za-z0-9])\\+?[ \\t]*\\d(?:[ \\t.\\-]?\\d){5,12}(?![A-Za-z0-9])");
+    private static final Pattern STANDALONE_4_DIGITS_PATTERN =
+        Pattern.compile("(?<![A-Za-z0-9])(\\d{4})(?![A-Za-z0-9])");
 
     private BankNotificationMatcher() {}
 
@@ -262,6 +296,9 @@ final class BankNotificationMatcher {
         final long sentAt;
         final long createdAt;
         final boolean bankMatchSuggested;
+        final String transferMemo;
+        final List<String> allOrderCodes;
+        final List<String> allTransferMemos;
 
         PendingCandidate(
             String id,
@@ -271,7 +308,7 @@ final class BankNotificationMatcher {
             long sentAt,
             long createdAt
         ) {
-            this(id, orderCode, phone, amountVnd, sentAt, createdAt, false);
+            this(id, orderCode, phone, amountVnd, sentAt, createdAt, false, "", null, null);
         }
 
         PendingCandidate(
@@ -283,6 +320,48 @@ final class BankNotificationMatcher {
             long createdAt,
             boolean bankMatchSuggested
         ) {
+            this(id, orderCode, phone, amountVnd, sentAt, createdAt, bankMatchSuggested, "", null, null);
+        }
+
+        PendingCandidate(
+            String id,
+            String orderCode,
+            String phone,
+            long amountVnd,
+            long sentAt,
+            long createdAt,
+            boolean bankMatchSuggested,
+            String transferMemo
+        ) {
+            this(id, orderCode, phone, amountVnd, sentAt, createdAt, bankMatchSuggested, transferMemo, null, null);
+        }
+
+        PendingCandidate(
+            String id,
+            String orderCode,
+            String phone,
+            long amountVnd,
+            long sentAt,
+            long createdAt,
+            boolean bankMatchSuggested,
+            String transferMemo,
+            List<String> extraOrderCodes
+        ) {
+            this(id, orderCode, phone, amountVnd, sentAt, createdAt, bankMatchSuggested, transferMemo, extraOrderCodes, null);
+        }
+
+        PendingCandidate(
+            String id,
+            String orderCode,
+            String phone,
+            long amountVnd,
+            long sentAt,
+            long createdAt,
+            boolean bankMatchSuggested,
+            String transferMemo,
+            List<String> extraOrderCodes,
+            List<String> extraTransferMemos
+        ) {
             this.id = id == null ? "" : id.trim();
             this.orderCode = orderCode == null ? "" : orderCode.trim();
             this.phone = phone == null ? "" : phone.trim();
@@ -290,10 +369,59 @@ final class BankNotificationMatcher {
             this.sentAt = Math.max(0L, sentAt);
             this.createdAt = Math.max(0L, createdAt);
             this.bankMatchSuggested = bankMatchSuggested;
+            this.transferMemo = transferMemo == null ? "" : transferMemo.trim();
+            LinkedHashSet<String> codes = new LinkedHashSet<>();
+            if (!this.orderCode.isEmpty()) codes.add(this.orderCode);
+            if (extraOrderCodes != null) {
+                for (String c : extraOrderCodes) {
+                    if (c != null && !c.trim().isEmpty()) {
+                        codes.add(c.trim());
+                    }
+                }
+            }
+            this.allOrderCodes = Collections.unmodifiableList(new ArrayList<>(codes));
+
+            LinkedHashSet<String> memos = new LinkedHashSet<>();
+            if (!this.transferMemo.isEmpty()) memos.add(this.transferMemo);
+            if (extraTransferMemos != null) {
+                for (String m : extraTransferMemos) {
+                    if (m != null && !m.trim().isEmpty()) {
+                        memos.add(m.trim());
+                    }
+                }
+            }
+            this.allTransferMemos = Collections.unmodifiableList(new ArrayList<>(memos));
         }
 
         long effectiveTime() {
             return sentAt > 0L ? sentAt : createdAt;
+        }
+    }
+
+    static final class UnmatchedCreditSuggestion {
+        static final String KIND_COMBINED_SAME_PHONE = "combined_same_phone";
+        static final String KIND_CLOSE_AMOUNT_SINGLE = "close_amount_single";
+
+        final String kind;
+        final List<String> recordIds;
+        final String label;
+        final long totalExpectedVnd;
+        final long amountDiffVnd;
+
+        UnmatchedCreditSuggestion(
+            String kind,
+            List<String> recordIds,
+            String label,
+            long totalExpectedVnd,
+            long amountDiffVnd
+        ) {
+            this.kind = kind == null ? "" : kind;
+            this.recordIds = recordIds == null
+                ? Collections.<String>emptyList()
+                : Collections.unmodifiableList(new ArrayList<>(recordIds));
+            this.label = label == null ? "" : label;
+            this.totalExpectedVnd = Math.max(0L, totalExpectedVnd);
+            this.amountDiffVnd = amountDiffVnd;
         }
     }
 
@@ -333,6 +461,7 @@ final class BankNotificationMatcher {
         final String matchReason;
         final boolean accountMatched;
         final boolean multipleSameAmount;
+        final long amountDiffVnd;
 
         NotificationMatchResult(
             PendingCandidate candidate,
@@ -340,10 +469,21 @@ final class BankNotificationMatcher {
             boolean accountMatched,
             boolean multipleSameAmount
         ) {
+            this(candidate, matchReason, accountMatched, multipleSameAmount, 0L);
+        }
+
+        NotificationMatchResult(
+            PendingCandidate candidate,
+            String matchReason,
+            boolean accountMatched,
+            boolean multipleSameAmount,
+            long amountDiffVnd
+        ) {
             this.candidate = candidate;
             this.matchReason = matchReason;
             this.accountMatched = accountMatched;
             this.multipleSameAmount = multipleSameAmount;
+            this.amountDiffVnd = amountDiffVnd;
         }
     }
 
@@ -389,6 +529,24 @@ final class BankNotificationMatcher {
         Set<String> allowedPackages,
         String driverAccountNumber
     ) {
+        Set<String> accounts = (driverAccountNumber == null || driverAccountNumber.trim().isEmpty())
+            ? Collections.<String>emptySet()
+            : Collections.singleton(driverAccountNumber.trim());
+        return parseBankNotification(packageName, title, text, bigText, allowedPackages, accounts);
+    }
+
+    /**
+     * Parses a push notification against {@code allowedPackages} and one or more allowed driver
+     * receiving account numbers (primary VietQR STK + extra receiving STKs).
+     */
+    static ParsedBankNotification parseBankNotification(
+        String packageName,
+        String title,
+        String text,
+        String bigText,
+        Set<String> allowedPackages,
+        Set<String> allowedDriverAccounts
+    ) {
         if (packageName == null || allowedPackages == null || allowedPackages.isEmpty()) {
             return null;
         }
@@ -426,7 +584,20 @@ final class BankNotificationMatcher {
             return null;
         }
         String headerForDebitKeywords = CHECKING_ACCOUNT_PHRASE.matcher(headerClean).replaceAll(" ");
-        if (DEBIT_KEYWORD_PATTERN.matcher(headerForDebitKeywords).find()) {
+        headerForDebitKeywords = INCOMING_SUCCESS_PHRASE.matcher(headerForDebitKeywords).replaceAll(" ");
+        if (HARD_DEBIT_KEYWORD_PATTERN.matcher(headerForDebitKeywords).find()) {
+            return null;
+        }
+        Matcher firstPlusMatcher = CREDIT_PLUS_PATTERN.matcher(headerClean);
+        if (firstPlusMatcher.find()) {
+            // Explicit '+' credit exists: only reject soft debit keywords if they appear BEFORE the '+' amount.
+            String beforePlus = headerClean.substring(0, firstPlusMatcher.start());
+            beforePlus = CHECKING_ACCOUNT_PHRASE.matcher(beforePlus).replaceAll(" ");
+            beforePlus = INCOMING_SUCCESS_PHRASE.matcher(beforePlus).replaceAll(" ");
+            if (SOFT_DEBIT_KEYWORD_PATTERN.matcher(beforePlus).find()) {
+                return null;
+            }
+        } else if (SOFT_DEBIT_KEYWORD_PATTERN.matcher(headerForDebitKeywords).find()) {
             return null;
         }
 
@@ -443,16 +614,27 @@ final class BankNotificationMatcher {
             accountTokens = extractReceivingAccountTokens(preMemoNoBalance);
         }
 
-        String driverDigits = digitsOnly(driverAccountNumber);
+        List<String> validDriverAccounts = new ArrayList<>();
+        if (allowedDriverAccounts != null) {
+            for (String acct : allowedDriverAccounts) {
+                String digits = digitsOnly(acct);
+                if (digits.length() >= 4) {
+                    validDriverAccounts.add(digits);
+                }
+            }
+        }
         boolean accountMatched = false;
         String matchedOrFirstAccountToken = accountTokens.isEmpty() ? "" : accountTokens.get(0).raw;
 
-        if (driverDigits.length() >= 4 && !accountTokens.isEmpty()) {
+        if (!validDriverAccounts.isEmpty() && !accountTokens.isEmpty()) {
             AccountToken matchedToken = null;
+            outer:
             for (AccountToken token : accountTokens) {
-                if (matchesDriverAccount(token, driverDigits)) {
-                    matchedToken = token;
-                    break;
+                for (String driverDigits : validDriverAccounts) {
+                    if (matchesDriverAccount(token, driverDigits)) {
+                        matchedToken = token;
+                        break outer;
+                    }
                 }
             }
             if (matchedToken == null) {
@@ -486,12 +668,17 @@ final class BankNotificationMatcher {
     /**
      * Matches a parsed bank credit notification against pending orders with {@code amountVnd > 0}.
      *
-     * <p>Priority order (all require exact credit amount match):
+     * <p>Priority order:
      * <ol>
-     *   <li>{@code amount_and_order_code}: exact full orderCode, or unique trailing &gt;= 4 alnum token.</li>
-     *   <li>{@code amount_and_phone}: normalized 9-10 digit customer phone, or unique trailing 6-8 digits.</li>
-     *   <li>{@code amount_only}: most recent un-suggested pending order, setting {@code multipleSameAmount}
-     *       when &gt;= 2 pending orders share that exact amount.</li>
+     *   <li>{@code memo_and_amount}: exact pre-filled QR {@code transferMemo} + exact credit amount.</li>
+     *   <li>{@code memo_amount_diff}: exact pre-filled QR {@code transferMemo} even when customer
+     *       manually typed a higher (overpaid) or lower (underpaid) amount.</li>
+     *   <li>{@code amount_and_order_code}: exact full orderCode, or unique trailing &gt;= 4 alnum token
+     *       + exact credit amount.</li>
+     *   <li>{@code amount_and_phone}: normalized 9-10 digit customer phone, or unique trailing 6-8 digits
+     *       + exact credit amount.</li>
+     *   <li>{@code amount_only}: most recent un-suggested pending order with exact credit amount,
+     *       setting {@code multipleSameAmount} when &gt;= 2 pending orders share that exact amount.</li>
      * </ol>
      */
     static NotificationMatchResult matchNotificationToPending(
@@ -502,114 +689,270 @@ final class BankNotificationMatcher {
             return null;
         }
 
+        List<PendingCandidate> validPending = new ArrayList<>();
         List<PendingCandidate> sameAmount = new ArrayList<>();
         for (PendingCandidate candidate : pendingOrders) {
             if (candidate == null || candidate.amountVnd <= 0L) continue;
+            validPending.add(candidate);
             if (candidate.amountVnd == notif.amountVnd) {
                 sameAmount.add(candidate);
             }
         }
-        if (sameAmount.isEmpty()) {
+        if (validPending.isEmpty()) {
             return null;
         }
 
         String searchTextNoBalance = prepareSearchText(notif);
 
-        // Priority 1a: Exact full orderCode + exact credit amount.
-        List<PendingCandidate> fullCodeMatches = new ArrayList<>();
+        // Priority 0a: Exact pre-filled VietQR transferMemo (including preserved prior memos) + exact credit amount.
+        List<PendingCandidate> exactMemoSameAmount = new ArrayList<>();
         for (PendingCandidate candidate : sameAmount) {
-            String codeAlnum = normalizeAlnum(candidate.orderCode);
-            if (codeAlnum.length() < 3) continue;
-            if (containsExactOrderCode(searchTextNoBalance, codeAlnum)) {
-                fullCodeMatches.add(candidate);
+            if (containsAnyTransferMemo(searchTextNoBalance, candidate.allTransferMemos)) {
+                exactMemoSameAmount.add(candidate);
             }
         }
-        if (fullCodeMatches.size() == 1) {
+        if (exactMemoSameAmount.size() == 1) {
             return new NotificationMatchResult(
-                fullCodeMatches.get(0),
-                REASON_AMOUNT_AND_ORDER_CODE,
+                exactMemoSameAmount.get(0),
+                REASON_MEMO_AND_AMOUNT,
                 notif.accountMatched,
-                false
+                false,
+                0L
             );
         }
-        if (fullCodeMatches.size() > 1) {
-            PendingCandidate best = pickMostRecentUnsuggestedFirst(fullCodeMatches);
+        if (exactMemoSameAmount.size() > 1) {
+            PendingCandidate best = pickMostRecentUnsuggestedFirst(exactMemoSameAmount);
             return best == null ? null : new NotificationMatchResult(
                 best,
-                REASON_AMOUNT_AND_ORDER_CODE,
+                REASON_MEMO_AND_AMOUNT,
                 notif.accountMatched,
-                true
+                true,
+                0L
             );
         }
 
-        // Priority 1b: Unique trailing >= 4 alnum orderCode match + exact credit amount.
-        Set<String> suffixTokens = extractTrailingCodeTokens(searchTextNoBalance);
-        if (!suffixTokens.isEmpty()) {
-            List<PendingCandidate> suffixMatches = new ArrayList<>();
+        // Priority 0b: Exact pre-filled VietQR transferMemo with different amount (overpaid/underpaid).
+        List<PendingCandidate> exactMemoDiffAmount = new ArrayList<>();
+        for (PendingCandidate candidate : validPending) {
+            if (candidate.amountVnd == notif.amountVnd) continue;
+            if (containsAnyTransferMemo(searchTextNoBalance, candidate.allTransferMemos)) {
+                exactMemoDiffAmount.add(candidate);
+            }
+        }
+        if (exactMemoDiffAmount.size() == 1) {
+            PendingCandidate matched = exactMemoDiffAmount.get(0);
+            return new NotificationMatchResult(
+                matched,
+                REASON_MEMO_AMOUNT_DIFF,
+                notif.accountMatched,
+                false,
+                notif.amountVnd - matched.amountVnd
+            );
+        }
+        if (exactMemoDiffAmount.size() > 1) {
+            PendingCandidate best = pickMostRecentUnsuggestedFirst(exactMemoDiffAmount);
+            return best == null ? null : new NotificationMatchResult(
+                best,
+                REASON_MEMO_AMOUNT_DIFF,
+                notif.accountMatched,
+                true,
+                notif.amountVnd - best.amountVnd
+            );
+        }
+
+        Set<String> candidatePhoneTokens = extractNormalizedPhoneTokens(searchTextNoBalance);
+
+        if (!sameAmount.isEmpty()) {
+            // Priority 1a: Exact full orderCode (across all multi-POD codes) + exact credit amount.
+            List<PendingCandidate> fullCodeMatches = new ArrayList<>();
             for (PendingCandidate candidate : sameAmount) {
-                String codeAlnum = normalizeAlnum(candidate.orderCode);
-                if (codeAlnum.length() < 4) continue;
-                if (matchesAnyTrailingToken(codeAlnum, suffixTokens)) {
-                    suffixMatches.add(candidate);
+                boolean matchedCode = false;
+                for (String code : candidate.allOrderCodes) {
+                    String codeAlnum = normalizeAlnum(code);
+                    if (codeAlnum.length() < 3) continue;
+                    if (containsExactOrderCode(searchTextNoBalance, codeAlnum)) {
+                        matchedCode = true;
+                        break;
+                    }
+                }
+                if (matchedCode) {
+                    fullCodeMatches.add(candidate);
                 }
             }
-            if (suffixMatches.size() == 1) {
+            if (fullCodeMatches.size() == 1) {
                 return new NotificationMatchResult(
-                    suffixMatches.get(0),
+                    fullCodeMatches.get(0),
                     REASON_AMOUNT_AND_ORDER_CODE,
                     notif.accountMatched,
                     false
                 );
             }
-        }
-
-        // Priority 2a: Full normalized customer phone (9-10 digits) + exact credit amount.
-        List<PendingCandidate> fullPhoneMatches = new ArrayList<>();
-        Set<String> candidatePhoneTokens = extractNormalizedPhoneTokens(searchTextNoBalance);
-        for (PendingCandidate candidate : sameAmount) {
-            String normPhone = normalizeVietnamPhone(candidate.phone);
-            if (normPhone.length() < 9) continue;
-            if (matchesFullCustomerPhone(searchTextNoBalance, candidatePhoneTokens, normPhone)) {
-                fullPhoneMatches.add(candidate);
+            if (fullCodeMatches.size() > 1) {
+                PendingCandidate best = pickMostRecentUnsuggestedFirst(fullCodeMatches);
+                return best == null ? null : new NotificationMatchResult(
+                    best,
+                    REASON_AMOUNT_AND_ORDER_CODE,
+                    notif.accountMatched,
+                    true
+                );
             }
-        }
-        if (fullPhoneMatches.size() == 1) {
-            return new NotificationMatchResult(
-                fullPhoneMatches.get(0),
-                REASON_AMOUNT_AND_PHONE,
-                notif.accountMatched,
-                false
-            );
-        }
-        if (fullPhoneMatches.size() > 1) {
-            PendingCandidate best = pickMostRecentUnsuggestedFirst(fullPhoneMatches);
-            return best == null ? null : new NotificationMatchResult(
-                best,
-                REASON_AMOUNT_AND_PHONE,
-                notif.accountMatched,
-                true
-            );
-        }
 
-        // Priority 2b: Unique trailing 6-8 customer phone digits + exact credit amount.
-        Set<String> trailingPhoneTokens = extractTrailingPhoneDigitTokens(searchTextNoBalance);
-        if (!trailingPhoneTokens.isEmpty()) {
-            List<PendingCandidate> trailingPhoneMatches = new ArrayList<>();
+            // Priority 1b: Unique trailing orderCode token (>=5 alnum or 4 mixed letter+digit) + exact credit amount.
+            Set<String> suffixTokens = extractTrailingCodeTokens(searchTextNoBalance);
+            if (!suffixTokens.isEmpty()) {
+                List<PendingCandidate> suffixMatches = new ArrayList<>();
+                for (PendingCandidate candidate : sameAmount) {
+                    boolean matchedSuffix = false;
+                    for (String code : candidate.allOrderCodes) {
+                        String codeAlnum = normalizeAlnum(code);
+                        if (codeAlnum.length() < 4) continue;
+                        if (matchesAnyTrailingToken(codeAlnum, suffixTokens)) {
+                            matchedSuffix = true;
+                            break;
+                        }
+                    }
+                    if (matchedSuffix) {
+                        suffixMatches.add(candidate);
+                    }
+                }
+                if (suffixMatches.size() == 1) {
+                    return new NotificationMatchResult(
+                        suffixMatches.get(0),
+                        REASON_AMOUNT_AND_ORDER_CODE,
+                        notif.accountMatched,
+                        false
+                    );
+                }
+            }
+
+            // Priority 2a: Full normalized customer phone (9-10 digits) + exact credit amount.
+            List<PendingCandidate> fullPhoneMatches = new ArrayList<>();
             for (PendingCandidate candidate : sameAmount) {
                 String normPhone = normalizeVietnamPhone(candidate.phone);
                 if (normPhone.length() < 9) continue;
-                if (matchesAnyTrailingPhoneToken(normPhone, trailingPhoneTokens)) {
-                    trailingPhoneMatches.add(candidate);
+                if (matchesFullCustomerPhone(searchTextNoBalance, candidatePhoneTokens, normPhone)) {
+                    fullPhoneMatches.add(candidate);
                 }
             }
-            if (trailingPhoneMatches.size() == 1) {
+            if (fullPhoneMatches.size() == 1) {
                 return new NotificationMatchResult(
-                    trailingPhoneMatches.get(0),
+                    fullPhoneMatches.get(0),
                     REASON_AMOUNT_AND_PHONE,
                     notif.accountMatched,
                     false
                 );
             }
+            if (fullPhoneMatches.size() > 1) {
+                PendingCandidate best = pickMostRecentUnsuggestedFirst(fullPhoneMatches);
+                return best == null ? null : new NotificationMatchResult(
+                    best,
+                    REASON_AMOUNT_AND_PHONE,
+                    notif.accountMatched,
+                    true
+                );
+            }
+
+            // Priority 2b: Unique trailing 6-8 customer phone digits + exact credit amount.
+            Set<String> trailingPhoneTokens = extractTrailingPhoneDigitTokens(searchTextNoBalance);
+            if (!trailingPhoneTokens.isEmpty()) {
+                List<PendingCandidate> trailingPhoneMatches = new ArrayList<>();
+                for (PendingCandidate candidate : sameAmount) {
+                    String normPhone = normalizeVietnamPhone(candidate.phone);
+                    if (normPhone.length() < 9) continue;
+                    if (matchesAnyTrailingPhoneToken(normPhone, trailingPhoneTokens)) {
+                        trailingPhoneMatches.add(candidate);
+                    }
+                }
+                if (trailingPhoneMatches.size() == 1) {
+                    return new NotificationMatchResult(
+                        trailingPhoneMatches.get(0),
+                        REASON_AMOUNT_AND_PHONE,
+                        notif.accountMatched,
+                        false
+                    );
+                }
+            }
+
+            // Priority 2b-bis: When >= 2 pending orders share the exact same amount, check for a unique
+            // standalone 4-digit customer phone tail strictly inside the explicit memo section (e.g. "ND: 2222 ck").
+            if (sameAmount.size() >= 2) {
+                Set<String> memo4DigitTokens = extractMemoLast4PhoneTokens(searchTextNoBalance);
+                if (!memo4DigitTokens.isEmpty()) {
+                    List<PendingCandidate> tail4Matches = new ArrayList<>();
+                    for (PendingCandidate candidate : sameAmount) {
+                        String normPhone = normalizeVietnamPhone(candidate.phone);
+                        if (normPhone.length() < 9) continue;
+                        String last4 = normPhone.substring(normPhone.length() - 4);
+                        if (memo4DigitTokens.contains(last4)) {
+                            tail4Matches.add(candidate);
+                        }
+                    }
+                    if (tail4Matches.size() == 1) {
+                        return new NotificationMatchResult(
+                            tail4Matches.get(0),
+                            REASON_AMOUNT_AND_PHONE,
+                            notif.accountMatched,
+                            false
+                        );
+                    }
+                }
+            }
+        }
+
+        // Priority 2c: Strong exact full orderCode (>= 6 alnum with letter+digit) uniquely matching 1 pending order
+        // even when amount differs (e.g. bank truncated VietQR memo > 25 chars + overpay, or SMS customer overpaid/underpaid with orderCode).
+        List<PendingCandidate> codeDiffMatches = new ArrayList<>();
+        for (PendingCandidate candidate : validPending) {
+            if (candidate.amountVnd == notif.amountVnd) continue;
+            boolean matchedStrongCode = false;
+            for (String code : candidate.allOrderCodes) {
+                String codeAlnum = normalizeAlnum(code);
+                if (codeAlnum.length() < 6 || !hasLetterAndDigit(codeAlnum)) continue;
+                if (containsExactOrderCode(searchTextNoBalance, codeAlnum)) {
+                    matchedStrongCode = true;
+                    break;
+                }
+            }
+            if (matchedStrongCode) {
+                codeDiffMatches.add(candidate);
+            }
+        }
+        if (codeDiffMatches.size() == 1) {
+            PendingCandidate matched = codeDiffMatches.get(0);
+            return new NotificationMatchResult(
+                matched,
+                REASON_ORDER_CODE_AMOUNT_DIFF,
+                notif.accountMatched,
+                false,
+                notif.amountVnd - matched.amountVnd
+            );
+        }
+
+        // Priority 2d: Full normalized customer phone (9-10 digits) uniquely matching 1 pending order
+        // even when amount differs (overpay / underpay / partial transfer; never hijacks combined 2-order transfers
+        // because multiple pending orders for the same phone will have phoneDiffMatches.size() >= 2).
+        List<PendingCandidate> phoneDiffMatches = new ArrayList<>();
+        for (PendingCandidate candidate : validPending) {
+            if (candidate.amountVnd == notif.amountVnd) continue;
+            String normPhone = normalizeVietnamPhone(candidate.phone);
+            if (normPhone.length() < 9) continue;
+            if (matchesFullCustomerPhone(searchTextNoBalance, candidatePhoneTokens, normPhone)) {
+                phoneDiffMatches.add(candidate);
+            }
+        }
+        if (phoneDiffMatches.size() == 1) {
+            PendingCandidate matched = phoneDiffMatches.get(0);
+            return new NotificationMatchResult(
+                matched,
+                REASON_PHONE_AMOUNT_DIFF,
+                notif.accountMatched,
+                false,
+                notif.amountVnd - matched.amountVnd
+            );
+        }
+
+        if (sameAmount.isEmpty()) {
+            return null;
         }
 
         // Priority 3: Exact credit amount only (most recent un-suggested first).
@@ -623,6 +966,164 @@ final class BankNotificationMatcher {
             notif.accountMatched,
             sameAmount.size() > 1
         );
+    }
+
+    /**
+     * Computes a smart non-binding linking hint for an unmatched incoming bank credit:
+     * <ol>
+     *   <li>Combined multi-order transfer: 2..6 pending orders of the same phone summing exactly to {@code creditAmountVnd}.</li>
+     *   <li>Close single order: unique closest pending order within ±20.000đ and ≤25% (e.g. rounding/tip).</li>
+     * </ol>
+     */
+    static UnmatchedCreditSuggestion findSuggestedOrdersForUnmatchedCredit(
+        long creditAmountVnd,
+        String rawText,
+        List<PendingCandidate> pendingOrders
+    ) {
+        if (creditAmountVnd <= 0L || pendingOrders == null || pendingOrders.isEmpty()) {
+            return null;
+        }
+        List<PendingCandidate> valid = new ArrayList<>();
+        for (PendingCandidate c : pendingOrders) {
+            if (c != null && !c.id.isEmpty() && c.amountVnd > 0L) {
+                valid.add(c);
+            }
+        }
+        if (valid.isEmpty()) {
+            return null;
+        }
+
+        String foldedText = foldVietnamese(rawText == null ? "" : rawText);
+        Set<String> textPhones = extractNormalizedPhoneTokens(foldedText);
+
+        // 1. Group pending orders by normalized customer phone and search for exact-sum subsets (>= 2 orders).
+        Map<String, List<PendingCandidate>> byPhone = new LinkedHashMap<>();
+        for (PendingCandidate c : valid) {
+            String normPhone = normalizeVietnamPhone(c.phone);
+            if (normPhone.length() < 9) continue;
+            List<PendingCandidate> list = byPhone.get(normPhone);
+            if (list == null) {
+                list = new ArrayList<>();
+                byPhone.put(normPhone, list);
+            }
+            list.add(c);
+        }
+
+        List<PendingCandidate> bestPhoneMatchSubset = null;
+        String bestPhoneDisplay = "";
+        int exactPhoneGroupHits = 0;
+        boolean bestHasTextIdentifier = false;
+
+        for (Map.Entry<String, List<PendingCandidate>> entry : byPhone.entrySet()) {
+            List<PendingCandidate> group = entry.getValue();
+            if (group.size() < 2) continue;
+            // Sort newest first and cap at 6 orders per phone (<= 64 subsets).
+            group.sort((a, b) -> Long.compare(b.effectiveTime(), a.effectiveTime()));
+            int n = Math.min(group.size(), 6);
+            List<PendingCandidate> foundSubset = null;
+            int maskLimit = 1 << n;
+            for (int mask = 3; mask < maskLimit; mask++) {
+                if (Integer.bitCount(mask) < 2) continue;
+                long sum = 0L;
+                for (int bit = 0; bit < n; bit++) {
+                    if ((mask & (1 << bit)) != 0) {
+                        sum += group.get(bit).amountVnd;
+                    }
+                }
+                if (sum == creditAmountVnd) {
+                    foundSubset = new ArrayList<>();
+                    for (int bit = 0; bit < n; bit++) {
+                        if ((mask & (1 << bit)) != 0) {
+                            foundSubset.add(group.get(bit));
+                        }
+                    }
+                    break;
+                }
+            }
+            if (foundSubset != null) {
+                exactPhoneGroupHits++;
+                boolean hasIdentifier = matchesFullCustomerPhone(foldedText, textPhones, entry.getKey());
+                if (!hasIdentifier) {
+                    for (PendingCandidate sub : foundSubset) {
+                        for (String code : sub.allOrderCodes) {
+                            String codeAlnum = normalizeAlnum(code);
+                            if (codeAlnum.length() >= 5 && containsExactOrderCode(foldedText, codeAlnum)) {
+                                hasIdentifier = true;
+                                break;
+                            }
+                        }
+                        if (hasIdentifier) break;
+                    }
+                }
+                if (bestPhoneMatchSubset == null || (hasIdentifier && !bestHasTextIdentifier)) {
+                    bestPhoneMatchSubset = foundSubset;
+                    bestPhoneDisplay = entry.getKey();
+                    bestHasTextIdentifier = hasIdentifier;
+                }
+            }
+        }
+
+        if (bestPhoneMatchSubset != null && (bestHasTextIdentifier || exactPhoneGroupHits == 1)) {
+            List<String> ids = new ArrayList<>(bestPhoneMatchSubset.size());
+            for (PendingCandidate c : bestPhoneMatchSubset) {
+                ids.add(c.id);
+            }
+            String label = "Gợi ý gộp " + ids.size() + " đơn của " + bestPhoneDisplay
+                + " (tổng đúng " + formatVndDots(creditAmountVnd) + "đ)";
+            return new UnmatchedCreditSuggestion(
+                UnmatchedCreditSuggestion.KIND_COMBINED_SAME_PHONE,
+                ids,
+                label,
+                creditAmountVnd,
+                0L
+            );
+        }
+
+        // 2. Single closest un-suggested pending order within ±20.000đ and <= 25% of expected amount.
+        List<PendingCandidate> closePool = new ArrayList<>();
+        for (PendingCandidate c : valid) {
+            if (!c.bankMatchSuggested) {
+                closePool.add(c);
+            }
+        }
+        if (closePool.isEmpty()) {
+            closePool = valid;
+        }
+        PendingCandidate closest = null;
+        long closestAbsDiff = Long.MAX_VALUE;
+        boolean tie = false;
+        for (PendingCandidate c : closePool) {
+            long absDiff = Math.abs(creditAmountVnd - c.amountVnd);
+            if (absDiff <= 0L || absDiff > 20_000L || absDiff * 4L > c.amountVnd) {
+                continue;
+            }
+            if (absDiff < closestAbsDiff) {
+                closest = c;
+                closestAbsDiff = absDiff;
+                tie = false;
+            } else if (absDiff == closestAbsDiff) {
+                tie = true;
+            }
+        }
+        if (closest != null && !tie) {
+            long diff = creditAmountVnd - closest.amountVnd;
+            String orderTag = !closest.orderCode.isEmpty()
+                ? closest.orderCode
+                : (!closest.phone.isEmpty() ? closest.phone : "đơn chờ");
+            String diffText = diff > 0L
+                ? ("dư +" + formatVndDots(diff) + "đ")
+                : ("thiếu -" + formatVndDots(-diff) + "đ");
+            String label = "Gần khớp " + orderTag + " (" + diffText + ")";
+            return new UnmatchedCreditSuggestion(
+                UnmatchedCreditSuggestion.KIND_CLOSE_AMOUNT_SINGLE,
+                Collections.singletonList(closest.id),
+                label,
+                closest.amountVnd,
+                diff
+            );
+        }
+
+        return null;
     }
 
     static String buildPrivacySnippet(String rawText) {
@@ -715,7 +1216,9 @@ final class BankNotificationMatcher {
             return true;
         }
         String withoutCheckingPhrase = CHECKING_ACCOUNT_PHRASE.matcher(clean).replaceAll(" ");
-        return DEBIT_KEYWORD_PATTERN.matcher(withoutCheckingPhrase).find();
+        withoutCheckingPhrase = INCOMING_SUCCESS_PHRASE.matcher(withoutCheckingPhrase).replaceAll(" ");
+        return HARD_DEBIT_KEYWORD_PATTERN.matcher(withoutCheckingPhrase).find()
+            || SOFT_DEBIT_KEYWORD_PATTERN.matcher(withoutCheckingPhrase).find();
     }
 
     private static long extractCreditAmount(String headerClean) {
@@ -728,7 +1231,15 @@ final class BankNotificationMatcher {
         }
         Matcher verbMatcher = CREDIT_VERB_PATTERN.matcher(headerClean);
         while (verbMatcher.find()) {
-            long value = parseDigitsOnlyPositive(verbMatcher.group(1));
+            String captured = null;
+            for (int g = 1; g <= verbMatcher.groupCount(); g++) {
+                String candidate = verbMatcher.group(g);
+                if (candidate != null && !candidate.isEmpty()) {
+                    captured = candidate;
+                    break;
+                }
+            }
+            long value = parseDigitsOnlyPositive(captured);
             if (value > 0L && value <= MAX_REASONABLE_VND) {
                 return value;
             }
@@ -874,6 +1385,63 @@ final class BankNotificationMatcher {
         return sb.toString();
     }
 
+    /**
+     * Checks whether {@code foldedSearchText} contains the structured VietQR {@code transferMemo}
+     * (e.g. {@code "5678 - GYA829145 - 16-58-31"} or {@code "5678 - 16-58-31"}), tolerating
+     * Vietnamese bank separator rewriting (removing hyphens, collapsing spaces, replacing '-' with
+     * spaces/dots/colons) while rejecting false collisions with bank header dates like
+     * {@code "29-11-2026 16:58:31"} or substrings inside longer numeric trace IDs.
+     */
+    static boolean containsTransferMemo(String foldedSearchText, String transferMemo) {
+        if (foldedSearchText == null || foldedSearchText.isEmpty()
+            || transferMemo == null || transferMemo.trim().isEmpty()) {
+            return false;
+        }
+        String memoUpper = foldVietnamese(transferMemo).toUpperCase(Locale.ROOT).trim();
+        String[] rawParts = NON_ALNUM_SPLIT.split(memoUpper);
+        List<String> parts = new ArrayList<>();
+        int totalAlnumLen = 0;
+        for (String part : rawParts) {
+            if (part != null && !part.isEmpty()) {
+                parts.add(part);
+                totalAlnumLen += part.length();
+            }
+        }
+        // Structured memo always has at least 2 tokens and >= 10 alnum chars (e.g. 4 phone + 6 HHmmss).
+        if (parts.size() < 2 || totalAlnumLen < 10) {
+            return false;
+        }
+
+        String cleanedText = FULL_YEAR_DATE_PATTERN.matcher(
+            foldVietnamese(foldedSearchText)
+        ).replaceAll(" ").toUpperCase(Locale.ROOT);
+
+        StringBuilder regex = new StringBuilder(totalAlnumLen + parts.size() * 16 + 24);
+        char firstChar = parts.get(0).charAt(0);
+        regex.append(isAsciiDigit(firstChar) ? "(?<!\\d)" : "(?<![A-Z0-9])");
+        for (int i = 0; i < parts.size(); i++) {
+            if (i > 0) {
+                regex.append("[\\s\\-_.:/]{0,6}");
+            }
+            regex.append(Pattern.quote(parts.get(i)));
+        }
+        String lastPart = parts.get(parts.size() - 1);
+        char lastChar = lastPart.charAt(lastPart.length() - 1);
+        regex.append(isAsciiDigit(lastChar) ? "(?!\\d)" : "(?![A-Z0-9])");
+
+        return Pattern.compile(regex.toString()).matcher(cleanedText).find();
+    }
+
+    static boolean containsAnyTransferMemo(String foldedSearchText, List<String> transferMemos) {
+        if (transferMemos == null || transferMemos.isEmpty()) return false;
+        for (String memo : transferMemos) {
+            if (containsTransferMemo(foldedSearchText, memo)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean containsExactOrderCode(String foldedText, String codeAlnum) {
         if (foldedText == null || codeAlnum == null || codeAlnum.isEmpty()) return false;
         String upper = foldedText.toUpperCase(Locale.ROOT);
@@ -903,11 +1471,42 @@ final class BankNotificationMatcher {
 
     private static boolean matchesAnyTrailingToken(String codeAlnum, Set<String> tokens) {
         for (String token : tokens) {
-            if (token.length() >= 4 && token.length() <= codeAlnum.length() && codeAlnum.endsWith(token)) {
+            // Require >= 5 chars OR mixed letter+digit for 4-char tokens so bare 4-digit phone tails
+            // (e.g. "2222") never falsely hijack another customer's order code (e.g. "SPX222222").
+            boolean eligible = token.length() >= 5 || (token.length() == 4 && hasLetterAndDigit(token));
+            if (eligible && token.length() <= codeAlnum.length() && codeAlnum.endsWith(token)) {
                 return true;
             }
         }
         return false;
+    }
+
+    static Set<String> extractMemoLast4PhoneTokens(String foldedText) {
+        Set<String> tokens = new LinkedHashSet<>();
+        if (foldedText == null || foldedText.isEmpty()) return tokens;
+        Matcher memoMatcher = MEMO_SPLIT_PATTERN.matcher(foldedText);
+        if (!memoMatcher.find()) {
+            return tokens;
+        }
+        String memoOnly = foldedText.substring(memoMatcher.end());
+        if (memoOnly.trim().isEmpty()) {
+            return tokens;
+        }
+        String cleaned = stripPhonesDatesAndTimes(memoOnly).toUpperCase(Locale.ROOT);
+        cleaned = AMOUNT_LIKE_UPPER_PATTERN.matcher(cleaned).replaceAll(" ");
+        Matcher m = STANDALONE_4_DIGITS_PATTERN.matcher(cleaned);
+        while (m.find()) {
+            String digits = m.group(1);
+            if ("0000".equals(digits)) continue;
+            try {
+                int num = Integer.parseInt(digits);
+                if (num >= 2020 && num <= 2035) continue;
+            } catch (NumberFormatException ignored) {
+                continue;
+            }
+            tokens.add(digits);
+        }
+        return tokens;
     }
 
     private static Set<String> extractNormalizedPhoneTokens(String foldedText) {

@@ -14,11 +14,15 @@ public class SmsSentResultReceiver extends BroadcastReceiver {
 
         if (getResultCode() == Activity.RESULT_OK) {
             PaymentTrackingStore.setSmsStatus(context, sessionId, true);
+            PaymentTrackingEventBus.notifyRecordsChanged();
+            FloatingWindowService.refreshPaymentQueueIfVisible();
             Toast.makeText(context, "SMS đã gửi lên mạng", Toast.LENGTH_SHORT).show();
             return;
         }
 
         PaymentTrackingStore.setSmsStatus(context, sessionId, false);
+        PaymentTrackingEventBus.notifyRecordsChanged();
+        FloatingWindowService.refreshPaymentQueueIfVisible();
 
         String message = "Gửi SMS thất bại";
         int resultCode = getResultCode();

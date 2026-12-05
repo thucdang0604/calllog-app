@@ -152,11 +152,13 @@ object BillOcrScanner {
         }
 
         val bankConfig = PaymentQrShareManager.getBankConfig(appContext)
+        val extraAccounts = PaymentTrackingStore.getBankNotifExtraAccounts(appContext)
         val driverBankInfo = BillReceiptVerifier.DriverBankInfo(
             bankConfig.bankName,
             bankConfig.bankBin,
             bankConfig.accountNumber,
             bankConfig.accountName,
+            extraAccounts,
         )
 
         val pendingCandidates = ArrayList<BillReceiptVerifier.PendingOrderCandidate>()
@@ -180,6 +182,9 @@ object BillOcrScanner {
             val sentAt = rec.optLong("sentAt", 0L)
             val createdAt = rec.optLong("createdAt", 0L)
 
+            val allOrderCodes = PaymentTrackingStore.getAllOrderCodes(rec)
+            val allTransferMemos = PaymentTrackingStore.getAllTransferMemos(rec)
+
             pendingCandidates.add(
                 BillReceiptVerifier.PendingOrderCandidate(
                     id,
@@ -190,6 +195,8 @@ object BillOcrScanner {
                     channel,
                     sentAt,
                     createdAt,
+                    allOrderCodes,
+                    allTransferMemos,
                 )
             )
             val itemMap = HashMap<String, Any?>()

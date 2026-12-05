@@ -163,16 +163,23 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Offline dynamic switch is visible and ON
+        // Offline VietQR switch and prefill amount switch are visible and ON by default
         final switchFinder = find.byKey(
           const ValueKey('offline_dynamic_vietqr_switch'),
         );
         expect(switchFinder, findsOneWidget);
         expect(
-          find.text('Sinh mã VietQR Động Offline (gắn sẵn tiền + mã đơn)'),
+          find.text('Sinh mã VietQR Offline (không cần mạng)'),
           findsOneWidget,
         );
         expect(tester.widget<SwitchListTile>(switchFinder).value, isTrue);
+
+        final prefillSwitchFinder = find.byKey(
+          const ValueKey('prefill_qr_amount_switch'),
+        );
+        expect(prefillSwitchFinder, findsOneWidget);
+        expect(find.text('Tự điền sẵn số tiền vào mã QR'), findsOneWidget);
+        expect(tester.widget<SwitchListTile>(prefillSwitchFinder).value, isTrue);
 
         // Local preview rendered via Image.memory with zero network dependency
         final previewFinder = find.byKey(
@@ -185,12 +192,18 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(previewFinder, findsOneWidget);
-        expect(
-          calls.where((c) => c.method == 'generateOfflineVietQrPreview'),
-          isNotEmpty,
+        final previewCalls = calls
+            .where((c) => c.method == 'generateOfflineVietQrPreview')
+            .toList();
+        expect(previewCalls, isNotEmpty);
+        final previewArgs = Map<String, dynamic>.from(
+          previewCalls.last.arguments as Map,
         );
+        expect(previewArgs['prefillQrAmount'], isTrue);
+        expect(previewArgs['amountVnd'], 50000);
+        expect(previewArgs['transferMemo'], '5678 - DONMAU - 14-30-05');
 
-        // Save persists useOfflineDynamicVietQr=true
+        // Save persists useOfflineDynamicVietQr=true and prefillQrAmount=true
         final saveBtn = find.text('Lưu tài khoản');
         await tester.scrollUntilVisible(
           saveBtn,
@@ -209,8 +222,121 @@ void main() {
           saveCalls.single.arguments as Map,
         );
         expect(savedArgs['useOfflineDynamicVietQr'], isTrue);
+        expect(savedArgs['prefillQrAmount'], isTrue);
         expect(savedArgs['bankBin'], '970407');
         expect(savedArgs['accountNumber'], '19034108972011');
+      },
+    );
+
+    testWidgets(
+      'toggling prefillQrAmount OFF keeps offline VietQR active, regenerates preview with amountVnd=0 + transferMemo, and saves prefillQrAmount=false',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 740);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final calls = <MethodCall>[];
+        _messenger.setMockMethodCallHandler(_mainChannel, (call) async {
+          calls.add(call);
+          if (call.method == 'getPaymentAccountSettings') {
+            return <String, dynamic>{
+              'bankBin': '970407',
+              'bankName': 'Techcombank',
+              'bankId': '970407',
+              'accountNumber': '19034108972011',
+              'accountName': 'NGUYEN VAN SHIPPER',
+              'verified': true,
+              'useOfflineDynamicVietQr': true,
+              'prefillQrAmount': true,
+            };
+          }
+          if (call.method == 'generateOfflineVietQrPreview') {
+            final args = Map<String, dynamic>.from(call.arguments as Map);
+            final amountVnd = (args['amountVnd'] as num?)?.toInt() ?? 0;
+            return <String, dynamic>{
+              'pngBase64': base64Encode(_kSamplePngBytes),
+              'payload': amountVnd > 0
+                  ? '000201010212...6304ABCD'
+                  : '000201010211...6304EF01',
+              'isDynamic': amountVnd > 0,
+              'amountVnd': amountVnd,
+              'memo': args['transferMemo'] ?? '',
+            };
+          }
+          if (call.method == 'savePaymentAccountSettings') {
+            return true;
+          }
+          return null;
+        });
+
+        await tester.pumpWidget(
+          const MaterialApp(home: PaymentAccountSettingsScreen()),
+        );
+        await tester.pumpAndSettle();
+
+        final prefillSwitch = find.byKey(
+          const ValueKey('prefill_qr_amount_switch'),
+        );
+        await tester.scrollUntilVisible(
+          prefillSwitch,
+          150,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(prefillSwitch).value, isTrue);
+
+        // Turn OFF prefillQrAmount
+        await tester.tap(prefillSwitch);
+        await tester.pumpAndSettle();
+
+        expect(tester.widget<SwitchListTile>(prefillSwitch).value, isFalse);
+
+        final previewTitle = find.text(
+          'Xem trước VietQR Offline (không điền sẵn tiền)',
+        );
+        await tester.scrollUntilVisible(
+          previewTitle,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        expect(previewTitle, findsOneWidget);
+
+        final previewCalls = calls
+            .where((c) => c.method == 'generateOfflineVietQrPreview')
+            .toList();
+        expect(previewCalls.length, greaterThanOrEqualTo(2));
+        final latestPreviewArgs = Map<String, dynamic>.from(
+          previewCalls.last.arguments as Map,
+        );
+        expect(latestPreviewArgs['prefillQrAmount'], isFalse);
+        expect(latestPreviewArgs['amountVnd'], 0);
+        expect(latestPreviewArgs['transferMemo'], '5678 - DONMAU - 14-30-05');
+
+        // Save persists prefillQrAmount=false while keeping useOfflineDynamicVietQr=true
+        final saveBtn = find.text('Lưu tài khoản');
+        await tester.scrollUntilVisible(
+          saveBtn,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(saveBtn);
+        await tester.pumpAndSettle();
+
+        final saveCalls = calls
+            .where((c) => c.method == 'savePaymentAccountSettings')
+            .toList();
+        expect(saveCalls, hasLength(1));
+        final savedArgs = Map<String, dynamic>.from(
+          saveCalls.single.arguments as Map,
+        );
+        expect(savedArgs['useOfflineDynamicVietQr'], isTrue);
+        expect(savedArgs['prefillQrAmount'], isFalse);
+        expect(tester.takeException(), isNull);
       },
     );
 

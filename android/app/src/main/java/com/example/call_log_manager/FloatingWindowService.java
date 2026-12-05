@@ -4,7 +4,6 @@ import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.app.role.RoleManager;
 import android.app.Service;
 import android.content.ContentResolver;
@@ -30,7 +29,6 @@ import android.provider.CallLog;
 import android.provider.Settings;
 import android.provider.Telephony;
 import android.telephony.PhoneStateListener;
-import android.telephony.SmsManager;
 import android.telephony.TelephonyManager;
 import android.view.Gravity;
 import android.view.LayoutInflater;
@@ -46,13 +44,11 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.util.Log;
-import android.app.AlertDialog;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
-import android.view.ContextThemeWrapper;
 
 import java.text.Normalizer;
 import java.util.Locale;
@@ -66,10 +62,9 @@ import androidx.core.content.ContextCompat;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
-import java.util.Set;
-import java.util.UUID;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadLocalRandom;
@@ -108,6 +103,11 @@ public class FloatingWindowService extends Service {
     private ScrollView callsScrollView;
     private Button batchUpdateButton;
     private Button paymentTrackingButton;
+    private View quickTimeMarkButton;
+    private Button pinBarcodeButton;
+    private Button pinBillVerifyButton;
+    private Button pinShiftSummaryButton;
+    private Button pinRecordingsButton;
     private TextView paymentPendingTab;
     private TextView paymentReceivedTab;
     private TextView panelResizeHandle;
@@ -337,16 +337,61 @@ public class FloatingWindowService extends Service {
         return Math.min(availableWidth, preferredWidth);
     }
 
-    private void sizeHeaderActions() {
-        if (floatingView == null) return;
-        int buttonSize = Math.max(dp(26), Math.min(dp(40), (getPanelWidth() - dp(36)) / 5));
+    private int countVisibleHeaderButtons() {
+        if (floatingView == null) return 5;
         int[] buttonIds = {
             R.id.batch_update_button,
             R.id.payment_tracking_button,
             R.id.quick_timemark_button,
+            R.id.pin_barcode_button,
+            R.id.pin_bill_verify_button,
+            R.id.pin_shift_summary_button,
+            R.id.pin_recordings_button,
             R.id.toggle_panel_button,
             R.id.close_button
         };
+        int visible = 0;
+        for (int buttonId : buttonIds) {
+            View button = floatingView.findViewById(buttonId);
+            if (button != null && button.getVisibility() == View.VISIBLE) {
+                visible++;
+            }
+        }
+        return Math.max(2, visible);
+    }
+
+    private int getEffectivePanelWidthForHeader() {
+        int baseWidth = getPanelWidth();
+        int visibleButtons = countVisibleHeaderButtons();
+        int minWidthForButtons = visibleButtons * dp(30) + dp(28);
+        int maxAllowed = Math.max(dp(1), getAvailableScreenWidth() - dp(16));
+        return Math.min(maxAllowed, Math.max(baseWidth, minWidthForButtons));
+    }
+
+    private void sizeHeaderActions() {
+        if (floatingView == null) return;
+        int[] buttonIds = {
+            R.id.batch_update_button,
+            R.id.payment_tracking_button,
+            R.id.quick_timemark_button,
+            R.id.pin_barcode_button,
+            R.id.pin_bill_verify_button,
+            R.id.pin_shift_summary_button,
+            R.id.pin_recordings_button,
+            R.id.toggle_panel_button,
+            R.id.close_button
+        };
+        int visibleCount = countVisibleHeaderButtons();
+        int targetPanelWidth = getEffectivePanelWidthForHeader();
+        if (windowManager != null && windowParams != null && !bubbleMode && windowParams.width != targetPanelWidth) {
+            windowParams.width = targetPanelWidth;
+            try {
+                windowManager.updateViewLayout(floatingView, windowParams);
+            } catch (Exception ignored) {
+            }
+        }
+        int usableWidth = Math.max(dp(60), targetPanelWidth - dp(24) - visibleCount * dp(2));
+        int buttonSize = Math.max(dp(24), Math.min(dp(38), usableWidth / visibleCount));
         for (int buttonId : buttonIds) {
             View button = floatingView.findViewById(buttonId);
             if (button == null) continue;
@@ -354,6 +399,77 @@ public class FloatingWindowService extends Service {
             params.width = buttonSize;
             params.height = buttonSize;
             button.setLayoutParams(params);
+        }
+    }
+
+    private void applyPopupFeatureVisibility() {
+        if (floatingView == null || bubbleMode) return;
+        boolean showCallUpdate = AppSettingsStore.isPopupShowCallUpdate(this);
+        boolean showQuickMessage = AppSettingsStore.isPopupShowQuickMessage(this);
+        boolean showPaymentQueue = AppSettingsStore.isPopupShowPaymentQueue(this);
+        boolean showTimeMark = AppSettingsStore.isPopupShowTimeMark(this);
+        boolean pinBarcode = AppSettingsStore.isPopupPinBarcodeScan(this);
+        boolean pinBillVerify = AppSettingsStore.isPopupPinBillVerify(this);
+        boolean pinShiftSummary = AppSettingsStore.isPopupPinShiftSummary(this);
+        boolean pinRecordings = AppSettingsStore.isPopupPinCallRecordings(this);
+
+        if (batchUpdateButton != null) {
+            batchUpdateButton.setVisibility(showCallUpdate ? View.VISIBLE : View.GONE);
+        }
+        if (paymentTrackingButton != null) {
+            paymentTrackingButton.setVisibility(showPaymentQueue ? View.VISIBLE : View.GONE);
+        }
+        if (quickTimeMarkButton != null) {
+            quickTimeMarkButton.setVisibility(showTimeMark ? View.VISIBLE : View.GONE);
+        }
+        if (pinBarcodeButton != null) {
+            pinBarcodeButton.setVisibility(pinBarcode ? View.VISIBLE : View.GONE);
+        }
+        if (pinBillVerifyButton != null) {
+            pinBillVerifyButton.setVisibility(pinBillVerify ? View.VISIBLE : View.GONE);
+        }
+        if (pinShiftSummaryButton != null) {
+            pinShiftSummaryButton.setVisibility(pinShiftSummary ? View.VISIBLE : View.GONE);
+        }
+        if (pinRecordingsButton != null) {
+            pinRecordingsButton.setVisibility(pinRecordings ? View.VISIBLE : View.GONE);
+        }
+
+        for (CallItemHolder holder : currentCallHolders) {
+            if (holder.updateButton != null) {
+                holder.updateButton.setVisibility(showCallUpdate ? View.VISIBLE : View.GONE);
+            }
+            if (holder.smsButton != null) {
+                holder.smsButton.setVisibility(showQuickMessage ? View.VISIBLE : View.GONE);
+            }
+        }
+
+        if (!showQuickMessage && smsInputContainer != null
+            && smsInputContainer.getVisibility() == View.VISIBLE) {
+            hideSmsInput();
+        }
+        if (!showPaymentQueue && paymentQueueMode) {
+            showCallListInPanel();
+        }
+
+        sizeHeaderActions();
+        floatingView.post(this::keepOverlayOnScreen);
+    }
+
+    private void openPopupShortcut(String shortcut) {
+        performHapticFeedback();
+        try {
+            Intent intent = new Intent(this, MainActivity.class);
+            intent.putExtra(MainActivity.EXTRA_POPUP_SHORTCUT, shortcut);
+            intent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+            );
+            startActivity(intent);
+        } catch (Exception e) {
+            Log.e(TAG, "Không thể mở lối tắt popup: " + shortcut, e);
+            Toast.makeText(this, "Không mở được tính năng đã ghim", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -575,6 +691,9 @@ public class FloatingWindowService extends Service {
             currentCallHolders.remove(lastIdx);
         }
 
+        final boolean showCallUpdate = AppSettingsStore.isPopupShowCallUpdate(this);
+        final boolean showQuickMessage = AppSettingsStore.isPopupShowQuickMessage(this);
+
         // Bước 2: Cập nhật dữ liệu cho các view có sẵn (tái sử dụng - không inflate mới)
         for (int i = 0; i < Math.min(oldCount, newCount); i++) {
             final int index = i;
@@ -590,6 +709,8 @@ public class FloatingWindowService extends Service {
             holder.phoneView.setContentDescription("Chạm để mở Zalo theo số " + data.rawPhone);
             holder.phoneView.setOnClickListener(v -> openZalo(holder.rawPhone));
             holder.durationView.setVisibility(View.GONE);
+            holder.updateButton.setVisibility(showCallUpdate ? View.VISIBLE : View.GONE);
+            holder.smsButton.setVisibility(showQuickMessage ? View.VISIBLE : View.GONE);
             holder.updateButton.setOnClickListener(v -> updateSingleCallDuration(index));
             holder.smsButton.setOnClickListener(v -> showSmsInput(index));
         }
@@ -609,6 +730,8 @@ public class FloatingWindowService extends Service {
             phoneView.setText(data.displayText != null ? data.displayText : "...");
             phoneView.setTextColor(hasName ? 0xFFFFFFFF : 0xFF90CAF9);
             durationView.setVisibility(View.GONE);
+            updateButton.setVisibility(showCallUpdate ? View.VISIBLE : View.GONE);
+            smsButton.setVisibility(showQuickMessage ? View.VISIBLE : View.GONE);
 
             CallItemHolder holder = new CallItemHolder();
             holder.callId = data.id;
@@ -819,6 +942,7 @@ public class FloatingWindowService extends Service {
             try {
                 JSONArray records = PaymentTrackingStore.getActiveRecords(this);
                 int pendingCount = 0;
+                int bankMatchedCount = 0;
                 for (int i = 0; i < records.length(); i++) {
                     JSONObject r = records.optJSONObject(i);
                     if (r == null) continue;
@@ -832,16 +956,69 @@ public class FloatingWindowService extends Service {
                             continue;
                         }
                         pendingCount++;
+                        if (r.optBoolean("bankMatchSuggested", false)) {
+                            bankMatchedCount++;
+                        }
                     }
                 }
+                int[] badgeCounts = PaymentTrackingStore.getPendingBadgeCounts(this);
                 final int finalCount = pendingCount;
+                final int finalBankMatched = bankMatchedCount;
+                final int finalUnmatched = badgeCounts.length > 2 ? badgeCounts[2] : 0;
                 mainHandler.post(() -> {
                     if (floatingView == null || !bubbleMode) return;
                     TextView badge = floatingView.findViewById(R.id.bubble_badge);
                     if (badge == null) return;
-                    if (finalCount > 0) {
+                    if (finalCount > 0 || finalUnmatched > 0) {
                         badge.setVisibility(View.VISIBLE);
-                        badge.setText(finalCount > 9 ? "9+" : String.valueOf(finalCount));
+                        android.view.ViewGroup.LayoutParams lp = badge.getLayoutParams();
+                        if (finalBankMatched > 0) {
+                            GradientDrawable greenBadge = new GradientDrawable();
+                            greenBadge.setShape(GradientDrawable.RECTANGLE);
+                            greenBadge.setCornerRadius(dp(10));
+                            greenBadge.setColor(0xFF2E7D32);
+                            greenBadge.setStroke(dp(1), 0xFFFFFFFF);
+                            badge.setBackground(greenBadge);
+                            badge.setPadding(dp(4), 0, dp(4), 0);
+                            badge.setTextSize(9.5f);
+                            badge.setText((finalCount > 9 ? "9+" : String.valueOf(finalCount)) + "✓");
+                            if (lp != null) {
+                                lp.width = android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+                                lp.height = dp(20);
+                                badge.setLayoutParams(lp);
+                            }
+                            badge.setMinWidth(dp(22));
+                        } else if (finalUnmatched > 0) {
+                            GradientDrawable amberBadge = new GradientDrawable();
+                            amberBadge.setShape(GradientDrawable.RECTANGLE);
+                            amberBadge.setCornerRadius(dp(10));
+                            amberBadge.setColor(0xFFE65100);
+                            amberBadge.setStroke(dp(1), 0xFFFFFFFF);
+                            badge.setBackground(amberBadge);
+                            badge.setPadding(dp(4), 0, dp(4), 0);
+                            badge.setTextSize(9.5f);
+                            String numText = finalCount > 0
+                                ? (finalCount > 9 ? "9+" : String.valueOf(finalCount))
+                                : (finalUnmatched > 9 ? "9+" : String.valueOf(finalUnmatched));
+                            badge.setText(numText + "?");
+                            if (lp != null) {
+                                lp.width = android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+                                lp.height = dp(20);
+                                badge.setLayoutParams(lp);
+                            }
+                            badge.setMinWidth(dp(22));
+                        } else {
+                            badge.setBackgroundResource(R.drawable.bubble_badge_background);
+                            badge.setPadding(0, 0, 0, 0);
+                            badge.setTextSize(10f);
+                            badge.setText(finalCount > 9 ? "9+" : String.valueOf(finalCount));
+                            if (lp != null) {
+                                lp.width = dp(20);
+                                lp.height = dp(20);
+                                badge.setLayoutParams(lp);
+                            }
+                            badge.setMinWidth(dp(20));
+                        }
                     } else {
                         badge.setVisibility(View.GONE);
                     }
@@ -859,6 +1036,11 @@ public class FloatingWindowService extends Service {
         callsScrollView = null;
         batchUpdateButton = null;
         paymentTrackingButton = null;
+        quickTimeMarkButton = null;
+        pinBarcodeButton = null;
+        pinBillVerifyButton = null;
+        pinShiftSummaryButton = null;
+        pinRecordingsButton = null;
         paymentPendingTab = null;
         paymentReceivedTab = null;
         panelResizeHandle = null;
@@ -923,7 +1105,12 @@ public class FloatingWindowService extends Service {
         paymentReceivedTab = floatingView.findViewById(R.id.payment_received_tab);
         batchUpdateButton = floatingView.findViewById(R.id.batch_update_button);
         paymentTrackingButton = floatingView.findViewById(R.id.payment_tracking_button);
-        sizeHeaderActions();
+        quickTimeMarkButton = floatingView.findViewById(R.id.quick_timemark_button);
+        pinBarcodeButton = floatingView.findViewById(R.id.pin_barcode_button);
+        pinBillVerifyButton = floatingView.findViewById(R.id.pin_bill_verify_button);
+        pinShiftSummaryButton = floatingView.findViewById(R.id.pin_shift_summary_button);
+        pinRecordingsButton = floatingView.findViewById(R.id.pin_recordings_button);
+        applyPopupFeatureVisibility();
 
         if (paymentPendingTab != null) {
             paymentPendingTab.setOnClickListener(v -> {
@@ -998,9 +1185,20 @@ public class FloatingWindowService extends Service {
             });
         }
 
-        View quickTimeMarkButton = floatingView.findViewById(R.id.quick_timemark_button);
         if (quickTimeMarkButton != null) {
             quickTimeMarkButton.setOnClickListener(v -> openTimeMarkCamera());
+        }
+        if (pinBarcodeButton != null) {
+            pinBarcodeButton.setOnClickListener(v -> openPopupShortcut("barcode_scanner"));
+        }
+        if (pinBillVerifyButton != null) {
+            pinBillVerifyButton.setOnClickListener(v -> openPopupShortcut("bill_verify"));
+        }
+        if (pinShiftSummaryButton != null) {
+            pinShiftSummaryButton.setOnClickListener(v -> openPopupShortcut("shift_summary"));
+        }
+        if (pinRecordingsButton != null) {
+            pinRecordingsButton.setOnClickListener(v -> openPopupShortcut("call_recordings"));
         }
 
         Button togglePanelButton = floatingView.findViewById(R.id.toggle_panel_button);
@@ -1041,12 +1239,61 @@ public class FloatingWindowService extends Service {
     private void updatePaymentTrackingButton() {
         if (paymentTrackingButton == null) return;
         if (paymentQueueMode) {
+            paymentTrackingButton.setBackgroundResource(R.drawable.update_button_background);
             paymentTrackingButton.setText("↩");
+            paymentTrackingButton.setTextSize(14);
             paymentTrackingButton.setContentDescription("Quay lại danh sách cuộc gọi");
         } else {
+            paymentTrackingButton.setBackgroundResource(R.drawable.update_button_background);
             paymentTrackingButton.setText("₫");
+            paymentTrackingButton.setTextSize(14);
             paymentTrackingButton.setContentDescription("Mở danh sách khoản chuyển khoản đang chờ");
+            refreshPaymentButtonBankBadge();
         }
+    }
+
+    private void refreshPaymentButtonBankBadge() {
+        if (floatingView == null || bubbleMode || paymentQueueMode || paymentTrackingButton == null) return;
+        backgroundExecutor.execute(() -> {
+            try {
+                int[] counts = PaymentTrackingStore.getPendingBadgeCounts(FloatingWindowService.this);
+                final int bankMatched = counts.length > 1 ? counts[1] : 0;
+                final int openUnmatched = counts.length > 2 ? counts[2] : 0;
+                mainHandler.post(() -> {
+                    if (floatingView == null || bubbleMode || paymentQueueMode || paymentTrackingButton == null) return;
+                    if (bankMatched > 0) {
+                        GradientDrawable matchedBg = new GradientDrawable();
+                        matchedBg.setColor(0xFF2E7D32);
+                        matchedBg.setCornerRadius(dp(6));
+                        matchedBg.setStroke(dp(1), 0xFFA5D6A7);
+                        paymentTrackingButton.setBackground(matchedBg);
+                        paymentTrackingButton.setText("₫✓");
+                        paymentTrackingButton.setTextSize(12);
+                        paymentTrackingButton.setContentDescription(
+                            "Có " + bankMatched + " khoản khớp thông báo ngân hàng"
+                        );
+                    } else if (openUnmatched > 0) {
+                        GradientDrawable unmatchedBg = new GradientDrawable();
+                        unmatchedBg.setColor(0xFFE65100);
+                        unmatchedBg.setCornerRadius(dp(6));
+                        unmatchedBg.setStroke(dp(1), 0xFFFFCC80);
+                        paymentTrackingButton.setBackground(unmatchedBg);
+                        paymentTrackingButton.setText("₫?");
+                        paymentTrackingButton.setTextSize(12);
+                        paymentTrackingButton.setContentDescription(
+                            "Có " + openUnmatched + " khoản tiền về chưa khớp"
+                        );
+                    } else {
+                        paymentTrackingButton.setBackgroundResource(R.drawable.update_button_background);
+                        paymentTrackingButton.setText("₫");
+                        paymentTrackingButton.setTextSize(14);
+                        paymentTrackingButton.setContentDescription("Mở danh sách khoản chuyển khoản đang chờ");
+                    }
+                });
+            } catch (Exception e) {
+                Log.w(TAG, "Error refreshing payment header button bank badge", e);
+            }
+        });
     }
 
     private void showPaymentQueue() {
@@ -1092,27 +1339,45 @@ public class FloatingWindowService extends Service {
 
         backgroundExecutor.execute(() -> {
             final JSONArray records = PaymentTrackingStore.getActiveRecords(this);
-            final Set<String> podIds = new HashSet<>();
+            final JSONArray unmatchedCredits = PaymentTrackingStore.getOpenUnmatchedCredits(this);
+            final Map<String, Integer> podCountById = new HashMap<>();
             for (int i = 0; i < records.length(); i++) {
                 JSONObject r = records.optJSONObject(i);
                 if (r == null) continue;
                 String id = r.optString("id", "");
-                String img = r.optString("imagePath", "").trim();
-                if (!id.isEmpty() && !img.isEmpty() && new File(img).isFile()) {
-                    podIds.add(id);
+                if (id.isEmpty()) continue;
+                int validPodPhotos = 0;
+                for (PaymentTrackingStore.PodItem pod : PaymentTrackingStore.getPodItemsList(r)) {
+                    if (!pod.imagePath.isEmpty() && new File(pod.imagePath).isFile()) {
+                        validPodPhotos++;
+                    }
+                }
+                if (validPodPhotos == 0) {
+                    String img = r.optString("imagePath", "").trim();
+                    if (!img.isEmpty() && new File(img).isFile()) {
+                        validPodPhotos = 1;
+                    }
+                }
+                if (validPodPhotos > 0) {
+                    podCountById.put(id, validPodPhotos);
                 }
             }
-            mainHandler.post(() -> renderPaymentQueueRecords(records, podIds));
+            mainHandler.post(() -> renderPaymentQueueRecords(records, podCountById, unmatchedCredits));
         });
     }
 
-    private void renderPaymentQueueRecords(JSONArray records, Set<String> podIds) {
+    private void renderPaymentQueueRecords(
+        JSONArray records,
+        Map<String, Integer> podCountById,
+        JSONArray unmatchedCredits
+    ) {
         if (floatingView == null || bubbleMode || !paymentQueueMode || callsContainer == null) return;
         currentCallHolders.clear();
         callsContainer.removeAllViews();
 
-        int pendingCount = 0;
-        int receivedCount = 0;
+        List<JSONObject> bankMatchedPending = new ArrayList<>();
+        List<JSONObject> regularPending = new ArrayList<>();
+        List<JSONObject> receivedList = new ArrayList<>();
         for (int index = records.length() - 1; index >= 0; index--) {
             JSONObject record = records.optJSONObject(index);
             if (record == null) continue;
@@ -1127,18 +1392,62 @@ public class FloatingWindowService extends Service {
             }
 
             boolean received = "received".equals(status);
-            if (received) receivedCount++;
-            else pendingCount++;
-
-            if (received == paymentQueueShowingReceived) {
-                boolean hasPod = podIds.contains(record.optString("id", ""));
-                addPaymentQueueRow(record, received, hasPod);
+            if (received) {
+                receivedList.add(record);
+            } else if (record.optBoolean("bankMatchSuggested", false)) {
+                bankMatchedPending.add(record);
+            } else {
+                regularPending.add(record);
             }
         }
 
-        updatePaymentQueueTabs(pendingCount, receivedCount);
+        int pendingCount = bankMatchedPending.size() + regularPending.size();
+        int receivedCount = receivedList.size();
+        int bankMatchedPendingCount = bankMatchedPending.size();
+        int unmatchedCount = unmatchedCredits == null ? 0 : unmatchedCredits.length();
 
-        int visibleCount = paymentQueueShowingReceived ? receivedCount : pendingCount;
+        if (paymentQueueShowingReceived) {
+            for (JSONObject record : receivedList) {
+                int podCount = podCountById.getOrDefault(record.optString("id", ""), 0);
+                addPaymentQueueRow(record, true, podCount);
+            }
+        } else {
+            if (unmatchedCount > 0) {
+                int previewLimit = Math.min(unmatchedCount, 3);
+                for (int i = 0; i < previewLimit; i++) {
+                    JSONObject credit = unmatchedCredits.optJSONObject(i);
+                    if (credit != null) {
+                        addUnmatchedCreditRow(credit);
+                    }
+                }
+                if (unmatchedCount > previewLimit) {
+                    TextView moreView = new TextView(this);
+                    moreView.setText("Xem thêm " + (unmatchedCount - previewLimit) + " khoản tiền về chưa khớp →");
+                    moreView.setTextColor(0xFFFFE0B2);
+                    moreView.setTextSize(10.5f);
+                    moreView.setTypeface(null, Typeface.BOLD);
+                    moreView.setGravity(Gravity.CENTER);
+                    moreView.setPadding(dp(6), dp(3), dp(6), dp(5));
+                    moreView.setOnClickListener(v -> openPopupShortcut("payment_reconciliation"));
+                    callsContainer.addView(moreView, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ));
+                }
+            }
+            for (JSONObject record : bankMatchedPending) {
+                int podCount = podCountById.getOrDefault(record.optString("id", ""), 0);
+                addPaymentQueueRow(record, false, podCount);
+            }
+            for (JSONObject record : regularPending) {
+                int podCount = podCountById.getOrDefault(record.optString("id", ""), 0);
+                addPaymentQueueRow(record, false, podCount);
+            }
+        }
+
+        updatePaymentQueueTabs(pendingCount, receivedCount, bankMatchedPendingCount, unmatchedCount);
+
+        int visibleCount = paymentQueueShowingReceived ? receivedCount : (pendingCount + unmatchedCount);
         if (visibleCount == 0) {
             TextView emptyView = new TextView(this);
             emptyView.setText(paymentQueueShowingReceived
@@ -1156,6 +1465,128 @@ public class FloatingWindowService extends Service {
         if (callsScrollView != null) callsScrollView.scrollTo(0, 0);
         fitScrollViewToContent(getPaymentQueueHeight());
         floatingView.post(this::keepOverlayOnScreen);
+    }
+
+    private void addUnmatchedCreditRow(JSONObject credit) {
+        final String creditId = credit.optString("id", "").trim();
+        final String bankName = credit.optString("bankName", "").trim();
+        final String formattedAmount = credit.optString("formattedAmount", "").trim();
+        final String snippet = credit.optString("snippet", "").trim();
+        final String suggestedLabel = credit.optString("suggestedLabel", "").trim();
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(8), dp(6), dp(6), dp(6));
+        GradientDrawable cardGd = new GradientDrawable();
+        cardGd.setCornerRadius(dp(9));
+        cardGd.setColor(0xFFFFF3E0);
+        cardGd.setStroke(dp(2), 0xFFFB8C00);
+        card.setBackground(cardGd);
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView titleView = new TextView(this);
+        String headerText = "💰 Chưa khớp · "
+            + (bankName.isEmpty() ? "Ngân hàng" : bankName)
+            + (formattedAmount.isEmpty() ? "" : (" +" + formattedAmount + "đ"));
+        titleView.setText(headerText);
+        titleView.setTextColor(0xFFE65100);
+        titleView.setTextSize(11f);
+        titleView.setTypeface(null, Typeface.BOLD);
+        titleView.setSingleLine(true);
+        titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        if (!snippet.isEmpty()) {
+            titleView.setOnClickListener(v -> Toast.makeText(
+                FloatingWindowService.this,
+                snippet,
+                Toast.LENGTH_LONG
+            ).show());
+        }
+        topRow.addView(titleView, new LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+        ));
+
+        TextView dismissBtn = new TextView(this);
+        dismissBtn.setText("✕");
+        dismissBtn.setTextColor(0xFFE65100);
+        dismissBtn.setTextSize(11f);
+        dismissBtn.setTypeface(null, Typeface.BOLD);
+        dismissBtn.setGravity(Gravity.CENTER);
+        dismissBtn.setContentDescription("Bỏ qua khoản tiền chưa khớp này");
+        dismissBtn.setOnClickListener(v -> {
+            dismissBtn.setEnabled(false);
+            backgroundExecutor.execute(() -> {
+                boolean dismissed = PaymentTrackingStore.dismissUnmatchedCredit(FloatingWindowService.this, creditId);
+                mainHandler.post(() -> {
+                    if (dismissed) {
+                        renderPaymentQueue();
+                        refreshPaymentButtonBankBadge();
+                    } else {
+                        dismissBtn.setEnabled(true);
+                    }
+                });
+            });
+        });
+        topRow.addView(dismissBtn, new LinearLayout.LayoutParams(dp(22), dp(22)));
+        card.addView(topRow);
+
+        LinearLayout bottomRow = new LinearLayout(this);
+        bottomRow.setOrientation(LinearLayout.HORIZONTAL);
+        bottomRow.setGravity(Gravity.CENTER_VERTICAL);
+        bottomRow.setPadding(0, dp(3), 0, 0);
+
+        TextView detailView = new TextView(this);
+        detailView.setText(!suggestedLabel.isEmpty() ? suggestedLabel : (!snippet.isEmpty() ? snippet : "Chạm Ghép để gắn đơn"));
+        detailView.setTextColor(!suggestedLabel.isEmpty() ? 0xFFBF360C : 0xFF5D4037);
+        detailView.setTextSize(10f);
+        if (!suggestedLabel.isEmpty()) {
+            detailView.setTypeface(null, Typeface.BOLD);
+        }
+        detailView.setMaxLines(2);
+        detailView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        if (!snippet.isEmpty()) {
+            detailView.setOnClickListener(v -> Toast.makeText(
+                FloatingWindowService.this,
+                snippet,
+                Toast.LENGTH_LONG
+            ).show());
+        }
+        bottomRow.addView(detailView, new LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+        ));
+
+        Button linkBtn = new Button(this);
+        linkBtn.setText("Ghép");
+        linkBtn.setTextSize(10.5f);
+        linkBtn.setTextColor(0xFFFFFFFF);
+        linkBtn.setTypeface(null, Typeface.BOLD);
+        GradientDrawable btnGd = new GradientDrawable();
+        btnGd.setCornerRadius(dp(11));
+        btnGd.setColor(0xFFE65100);
+        linkBtn.setBackground(btnGd);
+        linkBtn.setMinWidth(0);
+        linkBtn.setMinimumWidth(0);
+        linkBtn.setMinHeight(0);
+        linkBtn.setMinimumHeight(0);
+        linkBtn.setPadding(dp(9), dp(3), dp(9), dp(3));
+        linkBtn.setContentDescription("Mở màn Đối soát để ghép khoản tiền chưa khớp");
+        linkBtn.setOnClickListener(v -> openPopupShortcut("payment_reconciliation"));
+        LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        btnParams.setMarginStart(dp(6));
+        bottomRow.addView(linkBtn, btnParams);
+        card.addView(bottomRow);
+
+        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        cardParams.setMargins(0, 0, 0, dp(5));
+        callsContainer.addView(card, cardParams);
     }
 
     private void fitScrollViewToContent(int maximumHeight) {
@@ -1176,9 +1607,22 @@ public class FloatingWindowService extends Service {
         }
     }
 
-    private void updatePaymentQueueTabs(int pendingCount, int receivedCount) {
+    private void updatePaymentQueueTabs(
+        int pendingCount,
+        int receivedCount,
+        int bankMatchedPendingCount,
+        int unmatchedCount
+    ) {
         if (paymentPendingTab != null) {
-            paymentPendingTab.setText("Chờ (" + pendingCount + ")");
+            String label;
+            if (bankMatchedPendingCount > 0) {
+                label = "Chờ (" + pendingCount + " · " + bankMatchedPendingCount + "✓)";
+            } else if (unmatchedCount > 0) {
+                label = "Chờ (" + pendingCount + " · " + unmatchedCount + "?)";
+            } else {
+                label = "Chờ (" + pendingCount + ")";
+            }
+            paymentPendingTab.setText(label);
             stylePaymentQueueTab(paymentPendingTab, !paymentQueueShowingReceived);
         }
         if (paymentReceivedTab != null) {
@@ -1194,12 +1638,14 @@ public class FloatingWindowService extends Service {
             + tab.getText().toString());
     }
 
-    private void addPaymentQueueRow(JSONObject record, boolean received, boolean hasPod) {
+    private void addPaymentQueueRow(JSONObject record, boolean received, int podCount) {
+        boolean hasPod = podCount > 0;
         String id = record.optString("id", "");
         String phone = record.optString("phone", "");
         String digits = NON_DIGITS_PATTERN.matcher(phone).replaceAll("");
         String lastFour = digits.length() > 4 ? digits.substring(digits.length() - 4) : digits;
         String orderCode = record.optString("orderCode", "").trim();
+        int effectiveOrderCount = Math.max(podCount, PaymentTrackingStore.getEffectiveOrderCount(record));
         String amount = record.optString("amount", "").trim();
         boolean customerReplied = record.optBoolean("customerReplied", false);
         String replyMessage = record.optString("replyMessage", "").trim();
@@ -1208,6 +1654,14 @@ public class FloatingWindowService extends Service {
         boolean zalo = "zalo".equals(record.optString("channel", "sms"));
         String deliveryStatus = record.optString("deliveryStatus", "");
         boolean isZero = "0".equals(amount) || "0đ".equalsIgnoreCase(amount) || "0d".equalsIgnoreCase(amount);
+        boolean bankMatchSuggested = !received && record.optBoolean("bankMatchSuggested", false);
+        String bankMatchSender = record.optString("bankMatchSender", "").trim();
+        String bankMatchAmount = record.optString("bankMatchAmount", "").trim();
+        String bankMatchSnippet = record.optString("bankMatchSnippet", "").trim();
+        String bankMatchReason = record.optString("bankMatchReason", "").trim();
+        boolean bankMatchAccountMatched = record.optBoolean("bankMatchAccountMatched", false);
+        boolean bankMatchAmbiguous = record.optBoolean("bankMatchAmbiguous", false);
+        long bankMatchAmountDiff = record.optLong("bankMatchAmountDiff", 0L);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
@@ -1218,9 +1672,22 @@ public class FloatingWindowService extends Service {
         cardGd.setCornerRadius(dp(9));
         int bgColor;
         int strokeColor;
+        int strokeWidthPx = dp(1);
         if (received) {
             bgColor = 0xFFE8F5E9; // Light pastel green
             strokeColor = 0xFFA5D6A7;
+        } else if (bankMatchSuggested) {
+            strokeWidthPx = dp(2);
+            if (bankMatchAmountDiff > 0L) {
+                bgColor = 0xFFFFF3E0; // Light orange (overpaid)
+                strokeColor = 0xFFFF9800;
+            } else if (bankMatchAmountDiff < 0L) {
+                bgColor = 0xFFFFEBEE; // Light red (underpaid)
+                strokeColor = 0xFFE57373;
+            } else {
+                bgColor = 0xFFE8F5E9; // Vibrant green (exact bank match)
+                strokeColor = 0xFF43A047;
+            }
         } else if (simulated) {
             bgColor = 0xFFFBE9E7; // Light pastel peach/orange
             strokeColor = 0xFFFFCCBC;
@@ -1232,10 +1699,10 @@ public class FloatingWindowService extends Service {
             strokeColor = 0xFFFFE082;
         }
         cardGd.setColor(bgColor);
-        cardGd.setStroke(dp(1), strokeColor);
+        cardGd.setStroke(strokeWidthPx, strokeColor);
         row.setBackground(cardGd);
 
-        // Header Row: [Channel Badge] + [0đ Badge] + Order Code / Status
+        // Header Row: [Channel Badge] + [N đơn Badge] + [0đ Badge] + Order Code / Status
         LinearLayout headerRow = new LinearLayout(this);
         headerRow.setOrientation(LinearLayout.HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1252,6 +1719,25 @@ public class FloatingWindowService extends Service {
         channelBadge.setBackground(channelBadgeGd);
         channelBadge.setPadding(dp(4), dp(1), dp(4), dp(1));
         headerRow.addView(channelBadge);
+
+        if (effectiveOrderCount >= 2) {
+            TextView multiBadge = new TextView(this);
+            multiBadge.setText(effectiveOrderCount + " đơn");
+            multiBadge.setTextSize(9);
+            multiBadge.setTypeface(null, Typeface.BOLD);
+            multiBadge.setTextColor(0xFF283593);
+            GradientDrawable multiBadgeGd = new GradientDrawable();
+            multiBadgeGd.setColor(0xFFC5CAE9);
+            multiBadgeGd.setCornerRadius(dp(4));
+            multiBadge.setBackground(multiBadgeGd);
+            multiBadge.setPadding(dp(4), dp(1), dp(4), dp(1));
+            LinearLayout.LayoutParams multiParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            );
+            multiParams.setMarginStart(dp(4));
+            headerRow.addView(multiBadge, multiParams);
+        }
 
         if (isZero) {
             TextView zeroBadge = new TextView(this);
@@ -1356,7 +1842,7 @@ public class FloatingWindowService extends Service {
         // Modern Pill Button
         Button receivedButton = new Button(this);
         if (received) {
-            receivedButton.setText(hasPod ? "POD" : "✓ Xong");
+            receivedButton.setText(hasPod ? (podCount >= 2 ? ("POD(" + podCount + ")") : "POD") : "✓ Xong");
         } else {
             receivedButton.setText("✓ Nhận");
         }
@@ -1442,6 +1928,117 @@ public class FloatingWindowService extends Service {
             LinearLayout.LayoutParams.WRAP_CONTENT
         ));
         row.addView(actionRow);
+
+        if (bankMatchSuggested) {
+            LinearLayout bankStrip = new LinearLayout(this);
+            bankStrip.setOrientation(LinearLayout.HORIZONTAL);
+            bankStrip.setGravity(Gravity.CENTER_VERTICAL);
+            bankStrip.setPadding(dp(5), dp(3), dp(3), dp(3));
+            GradientDrawable stripGd = new GradientDrawable();
+            stripGd.setCornerRadius(dp(6));
+            int stripBg;
+            int stripTextColor;
+            if (bankMatchAmountDiff > 0L) {
+                stripBg = 0x33FF9800;
+                stripTextColor = 0xFFE65100;
+            } else if (bankMatchAmountDiff < 0L) {
+                stripBg = 0x33E53935;
+                stripTextColor = 0xFFB71C1C;
+            } else {
+                stripBg = 0x332E7D32;
+                stripTextColor = 0xFF1B5E20;
+            }
+            stripGd.setColor(stripBg);
+            bankStrip.setBackground(stripGd);
+
+            StringBuilder summary = new StringBuilder("🔔 ");
+            summary.append(bankMatchSender.isEmpty() ? "Ngân hàng" : bankMatchSender);
+            if (!bankMatchAmount.isEmpty()) {
+                summary.append(" +").append(bankMatchAmount).append("đ");
+            }
+            if (bankMatchAmountDiff > 0L) {
+                summary.append(" · ⚠ Dư +").append(SmsReplyMatcher.formatVndDots(bankMatchAmountDiff)).append("đ");
+                if (BankNotificationMatcher.REASON_ORDER_CODE_AMOUNT_DIFF.equals(bankMatchReason)) {
+                    summary.append(" (Mã đơn)");
+                } else if (BankNotificationMatcher.REASON_PHONE_AMOUNT_DIFF.equals(bankMatchReason)) {
+                    summary.append(" (SĐT)");
+                }
+            } else if (bankMatchAmountDiff < 0L) {
+                summary.append(" · ⚠ Thiếu ").append(SmsReplyMatcher.formatVndDots(-bankMatchAmountDiff)).append("đ");
+                if (BankNotificationMatcher.REASON_ORDER_CODE_AMOUNT_DIFF.equals(bankMatchReason)) {
+                    summary.append(" (Mã đơn)");
+                } else if (BankNotificationMatcher.REASON_PHONE_AMOUNT_DIFF.equals(bankMatchReason)) {
+                    summary.append(" (SĐT)");
+                } else if ("manual_link".equals(bankMatchReason)) {
+                    summary.append(" (Trả 1 phần)");
+                }
+            } else if (BankNotificationMatcher.REASON_MEMO_AND_AMOUNT.equals(bankMatchReason)) {
+                summary.append(" · ✓ Nội dung");
+            } else if (BankNotificationMatcher.REASON_AMOUNT_AND_ORDER_CODE.equals(bankMatchReason)
+                || "order_code".equals(bankMatchReason)) {
+                summary.append(" · ✓ Mã đơn");
+            } else if (BankNotificationMatcher.REASON_AMOUNT_AND_PHONE.equals(bankMatchReason)) {
+                summary.append(" · ✓ SĐT");
+            } else if (bankMatchAmbiguous) {
+                summary.append(" · Trùng tiền");
+            }
+            if (bankMatchAccountMatched) {
+                summary.append(" · ✓ STK");
+            }
+
+            TextView bankInfoView = new TextView(this);
+            bankInfoView.setText(summary.toString());
+            bankInfoView.setTextColor(stripTextColor);
+            bankInfoView.setTextSize(10);
+            bankInfoView.setTypeface(null, Typeface.BOLD);
+            bankInfoView.setMaxLines(2);
+            bankInfoView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            if (!bankMatchSnippet.isEmpty()) {
+                bankInfoView.setOnClickListener(v -> Toast.makeText(
+                    FloatingWindowService.this,
+                    bankMatchSnippet,
+                    Toast.LENGTH_LONG
+                ).show());
+            }
+            bankStrip.addView(bankInfoView, new LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            ));
+
+            TextView dismissBtn = new TextView(this);
+            dismissBtn.setText("✕");
+            dismissBtn.setTextColor(stripTextColor);
+            dismissBtn.setTextSize(11);
+            dismissBtn.setTypeface(null, Typeface.BOLD);
+            dismissBtn.setGravity(Gravity.CENTER);
+            dismissBtn.setContentDescription("Bỏ gợi ý nhận tiền từ ngân hàng");
+            dismissBtn.setOnClickListener(v -> {
+                dismissBtn.setEnabled(false);
+                backgroundExecutor.execute(() -> {
+                    boolean dismissed = PaymentTrackingStore.dismissBankSuggestion(FloatingWindowService.this, id);
+                    mainHandler.post(() -> {
+                        if (dismissed) {
+                            PaymentTrackingEventBus.notifyRecordsChanged();
+                            renderPaymentQueue();
+                            refreshPaymentButtonBankBadge();
+                        } else {
+                            dismissBtn.setEnabled(true);
+                        }
+                    });
+                });
+            });
+            LinearLayout.LayoutParams dismissParams = new LinearLayout.LayoutParams(dp(22), dp(22));
+            dismissParams.setMarginStart(dp(4));
+            bankStrip.addView(dismissBtn, dismissParams);
+
+            LinearLayout.LayoutParams stripParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            );
+            stripParams.setMargins(0, dp(4), 0, 0);
+            row.addView(bankStrip, stripParams);
+        }
 
         if (received && customerReplied && !replyMessage.isEmpty()) {
             TextView replyView = new TextView(this);
@@ -1546,6 +2143,17 @@ public class FloatingWindowService extends Service {
     private void openPaymentPod(String recordId, String imagePath) {
         backgroundExecutor.execute(() -> {
             boolean exists = imagePath != null && !imagePath.isEmpty() && new File(imagePath).isFile();
+            if (!exists && recordId != null && !recordId.isEmpty()) {
+                JSONObject record = PaymentTrackingStore.findRecord(FloatingWindowService.this, recordId);
+                if (record != null) {
+                    for (PaymentTrackingStore.PodItem pod : PaymentTrackingStore.getPodItemsList(record)) {
+                        if (!pod.imagePath.isEmpty() && new File(pod.imagePath).isFile()) {
+                            exists = true;
+                            break;
+                        }
+                    }
+                }
+            }
             if (!exists) {
                 boolean markedDone = recordId != null && !recordId.isEmpty()
                     && PaymentTrackingStore.setStatus(FloatingWindowService.this, recordId, "done");
@@ -2007,36 +2615,16 @@ public class FloatingWindowService extends Service {
 
         String baseTemplate = getSavedSmsTemplate();
 
-        String message;
-        if (isZeroOrder) {
-            // Trường hợp nhập số 0 vào ô tiền: không hiện mẫu tài khoản, chỉ hiện Đơn hàng 0 VND - "mẫu tin nhắn"
-            String base0 = "Don hang 0 VND";
-            if (!selectedNote.isEmpty()) {
-                message = base0 + " - " + selectedNote;
-            } else {
-                message = base0;
-            }
-        } else {
-            if (baseTemplate.isEmpty()) {
-                Toast.makeText(
-                    this,
-                    "Chưa cài mẫu SMS tài khoản ngân hàng. Vui lòng nhập mẫu SMS trong ứng dụng trước khi gửi nhanh!",
-                    Toast.LENGTH_LONG
-                ).show();
-                hideSmsInput();
-                openMainApp();
-                return;
-            }
-            String baseAmount = amount + " VND";
-            if (!selectedNote.isEmpty()) {
-                message = baseTemplate + " " + baseAmount + " - " + selectedNote;
-            } else {
-                message = baseTemplate + " " + baseAmount;
-            }
+        if (!isZeroOrder && baseTemplate.isEmpty()) {
+            Toast.makeText(
+                this,
+                "Chưa cài mẫu SMS tài khoản ngân hàng. Vui lòng nhập mẫu SMS trong ứng dụng trước khi gửi nhanh!",
+                Toast.LENGTH_LONG
+            ).show();
+            hideSmsInput();
+            openMainApp();
+            return;
         }
-
-        // Tự động chuyển toàn bộ tin nhắn thành không dấu để tối đa hoá độ dài (160 ký tự/tin theo chuẩn GSM 7-bit)
-        final String finalMessage = removeAccents(message.trim());
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
             Toast.makeText(this, "⚠️ Chưa cấp quyền gửi SMS. Hãy cấp quyền trong App!", Toast.LENGTH_LONG).show();
@@ -2044,124 +2632,60 @@ public class FloatingWindowService extends Service {
             return;
         }
 
-        // Tính toán số phần tin nhắn sẽ bị tính cước
-        SmsManager checkSmsManager;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            checkSmsManager = getSystemService(SmsManager.class);
-        } else {
-            checkSmsManager = SmsManager.getDefault();
-        }
-        ArrayList<String> parts = checkSmsManager.divideMessage(finalMessage);
-        final int partCount = parts != null ? parts.size() : 1;
-
+        // Gửi SMS SAU khi quét/chụp 1 hoặc nhiều ảnh POD để tự động đếm số đơn và gắn "(N don)" khi >= 2 đơn.
+        final String previewMessage = SmsReplyMatcher.formatSmsPaymentMessage(
+            baseTemplate,
+            amount,
+            selectedNote,
+            isZeroOrder,
+            1
+        );
         final String finalCleanPhone = cleanPhone;
         final String finalAmount = amount;
+        final String finalBaseTemplate = baseTemplate;
+        final String finalQuickNote = selectedNote;
+        final boolean finalIsZeroOrder = isZeroOrder;
 
-        if (partCount >= 2) {
-            // Cảnh báo nếu tin nhắn bị tính là 2 SMS truyền thống trở lên
-            showMultipartSmsWarningDialog(finalCleanPhone, finalMessage, partCount, () -> {
-                executeSendSms(finalCleanPhone, finalAmount, finalMessage, partCount);
-            });
-        } else {
-            executeSendSms(finalCleanPhone, finalAmount, finalMessage, 1);
-        }
-    }
-
-    private void showMultipartSmsWarningDialog(String phone, String message, int partCount, Runnable onConfirm) {
-        mainHandler.post(() -> {
-            try {
-                AlertDialog.Builder builder = new AlertDialog.Builder(
-                    new ContextThemeWrapper(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                );
-                builder.setTitle("⚠️ Cảnh báo cước " + partCount + " SMS");
-                builder.setMessage("Tin nhắn dài (" + message.length() + " ký tự) sẽ bị nhà mạng tính cước " + partCount + " tin SMS viễn thông.\n\nNội dung gửi:\n\"" + message + "\"\n\nBạn có muốn gửi không?");
-                builder.setPositiveButton("Gửi (" + partCount + " tin)", (dialog, which) -> {
-                    onConfirm.run();
-                });
-                builder.setNegativeButton("Hủy", (dialog, which) -> {
-                    dialog.dismiss();
-                });
-                AlertDialog dialog = builder.create();
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    dialog.getWindow().setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
-                } else {
-                    dialog.getWindow().setType(WindowManager.LayoutParams.TYPE_PHONE);
-                }
-                dialog.show();
-            } catch (Exception e) {
-                Log.e(TAG, "Không hiển thị được dialog cảnh báo SMS dài", e);
-                onConfirm.run();
-            }
-        });
-    }
-
-    private void executeSendSms(String phone, String amount, String message, int partCount) {
         hideSmsInput();
-
         backgroundExecutor.execute(() -> {
-            final String finalSessionId = PaymentTrackingStore.createSmsSession(FloatingWindowService.this, phone, amount, message);
-            if (finalSessionId.isEmpty()) {
-                mainHandler.post(() -> Toast.makeText(FloatingWindowService.this, "Không lưu được phiên nhắn tin", Toast.LENGTH_LONG).show());
+            final String draftSessionId = PaymentTrackingStore.createDraftSmsSession(
+                FloatingWindowService.this,
+                finalCleanPhone,
+                finalAmount,
+                previewMessage
+            );
+            if (draftSessionId.isEmpty()) {
+                mainHandler.post(() -> Toast.makeText(
+                    FloatingWindowService.this,
+                    "Không lưu được phiên nhắn tin",
+                    Toast.LENGTH_LONG
+                ).show());
                 return;
             }
-
             mainHandler.post(() -> {
                 try {
+                    performHapticFeedback();
                     Intent scanIntent = new Intent(FloatingWindowService.this, OrderScanCaptureActivity.class);
-                    scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_SESSION_ID, finalSessionId);
-                    scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_PHONE, phone);
-                    scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_MESSAGE, message);
+                    scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_SESSION_ID, draftSessionId);
+                    scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_PHONE, finalCleanPhone);
+                    scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_AMOUNT, finalAmount);
+                    scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_MESSAGE, previewMessage);
+                    scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_SEND_SMS_AFTER_SCAN, true);
+                    scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_SMS_BASE_TEMPLATE, finalBaseTemplate);
+                    scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_SMS_QUICK_NOTE, finalQuickNote);
+                    scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_IS_ZERO_ORDER, finalIsZeroOrder);
                     scanIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
                     startActivity(scanIntent);
                 } catch (Exception e) {
+                    PaymentTrackingStore.discardDraftSmsSession(FloatingWindowService.this, draftSessionId);
                     Log.e(TAG, "Không thể mở màn quét mã đơn", e);
-                    Toast.makeText(FloatingWindowService.this, "Không thể mở camera quét mã đơn", Toast.LENGTH_LONG).show();
+                    Toast.makeText(
+                        FloatingWindowService.this,
+                        "Không thể mở camera quét mã đơn",
+                        Toast.LENGTH_LONG
+                    ).show();
                 }
             });
-
-            try {
-                SmsManager smsManager;
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    smsManager = getSystemService(SmsManager.class);
-                } else {
-                    smsManager = SmsManager.getDefault();
-                }
-
-                String requestId = UUID.randomUUID().toString();
-                Intent sentIntent = new Intent(FloatingWindowService.this, SmsSentResultReceiver.class);
-                sentIntent.setAction(getPackageName() + ".SMS_SENT." + requestId);
-                sentIntent.putExtra("sessionId", finalSessionId);
-                PendingIntent sentPendingIntent = PendingIntent.getBroadcast(
-                    FloatingWindowService.this,
-                    requestId.hashCode(),
-                    sentIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-                );
-
-                ArrayList<String> smsParts = smsManager.divideMessage(message);
-                if (smsParts != null && smsParts.size() > 1) {
-                    ArrayList<PendingIntent> sentIntents = new ArrayList<>();
-                    sentIntents.add(sentPendingIntent);
-                    for (int i = 1; i < smsParts.size(); i++) {
-                        sentIntents.add(null);
-                    }
-                    smsManager.sendMultipartTextMessage(phone, null, smsParts, sentIntents, null);
-                } else {
-                    smsManager.sendTextMessage(phone, null, message, sentPendingIntent, null);
-                }
-
-                mainHandler.post(() -> {
-                    performHapticFeedback();
-                    String notice = partCount > 1
-                        ? ("Đang gửi " + partCount + " SMS → " + phone)
-                        : ("Đang gửi SMS → " + phone);
-                    Toast.makeText(FloatingWindowService.this, notice, Toast.LENGTH_SHORT).show();
-                });
-            } catch (Exception e) {
-                PaymentTrackingStore.setSmsStatus(FloatingWindowService.this, finalSessionId, false);
-                Log.e(TAG, "Lỗi gửi SMS", e);
-                mainHandler.post(() -> Toast.makeText(FloatingWindowService.this, "❌ Lỗi gửi SMS: " + e.getMessage(), Toast.LENGTH_LONG).show());
-            }
         });
     }
 
@@ -2239,6 +2763,7 @@ public class FloatingWindowService extends Service {
                     );
                     scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_SESSION_ID, sessionId);
                     scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_PHONE, finalPhone);
+                    scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_AMOUNT, finalAmount);
                     scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_MESSAGE, preparedMessage);
                     scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_QR_IMAGE_PATH, "");
                     scanIntent.putExtra(OrderScanCaptureActivity.EXTRA_RETURN_TO_CHAT, true);
@@ -2509,8 +3034,25 @@ public class FloatingWindowService extends Service {
         FloatingWindowService service = activeService;
         if (service == null) return;
         service.mainHandler.post(() -> {
-            if (service.paymentQueueMode) service.renderPaymentQueue();
+            if (service.paymentQueueMode) {
+                service.renderPaymentQueue();
+            } else if (!service.bubbleMode) {
+                service.refreshPaymentButtonBankBadge();
+            }
             if (service.bubbleMode) service.updateBubbleBadge();
+        });
+    }
+
+    static void refreshOverlayConfigIfVisible() {
+        FloatingWindowService service = activeService;
+        if (service == null) return;
+        service.mainHandler.post(() -> {
+            if (!service.bubbleMode && service.floatingView != null) {
+                service.applyPopupFeatureVisibility();
+                service.refreshPaymentButtonBankBadge();
+            } else if (service.bubbleMode) {
+                service.updateBubbleBadge();
+            }
         });
     }
 

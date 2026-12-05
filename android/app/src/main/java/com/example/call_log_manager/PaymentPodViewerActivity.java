@@ -29,22 +29,29 @@ import androidx.exifinterface.media.ExifInterface;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Full-screen preview and gallery export for a captured payment order photo. */
+/** Full-screen preview and gallery export for one or more captured payment order photos. */
 public final class PaymentPodViewerActivity extends Activity {
     static final String EXTRA_RECORD_ID = "payment_pod_record_id";
     private static final int REQUEST_WRITE_STORAGE = 7104;
     private static final int MAX_PREVIEW_SIDE = 2560;
 
     private final ExecutorService imageExecutor = Executors.newSingleThreadExecutor();
+    private final List<PaymentTrackingStore.PodItem> validPods = new ArrayList<>();
     private String recordId = "";
-    private String sourcePath = "";
-    private String orderCode = "";
+    private int currentIndex = 0;
+    private TextView titleView;
+    private TextView pageIndicatorView;
+    private Button prevButton;
+    private Button nextButton;
     private ImageView imageView;
     private ProgressBar progressBar;
     private Button saveButton;
+    private Bitmap currentBitmap;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -56,16 +63,27 @@ public final class PaymentPodViewerActivity extends Activity {
             finish();
             return;
         }
-        sourcePath = record.optString("imagePath", "");
-        orderCode = record.optString("orderCode", "");
-        if (sourcePath.isEmpty() || !new File(sourcePath).isFile()) {
+        for (PaymentTrackingStore.PodItem item : PaymentTrackingStore.getPodItemsList(record)) {
+            if (!item.imagePath.isEmpty() && new File(item.imagePath).isFile()) {
+                validPods.add(item);
+            }
+        }
+        if (validPods.isEmpty()) {
+            String fallbackPath = record.optString("imagePath", "");
+            String fallbackCode = record.optString("orderCode", "");
+            if (!fallbackPath.isEmpty() && new File(fallbackPath).isFile()) {
+                validPods.add(new PaymentTrackingStore.PodItem(fallbackCode, fallbackPath, 0L));
+            }
+        }
+        if (validPods.isEmpty()) {
             Toast.makeText(this, "Ảnh POD không còn trên thiết bị", Toast.LENGTH_SHORT).show();
             finish();
             return;
         }
 
         setContentView(createContentView());
-        loadPreview();
+        updateHeaderAndControls();
+        loadPreviewForIndex(0);
     }
 
     private View createContentView() {
@@ -76,13 +94,12 @@ public final class PaymentPodViewerActivity extends Activity {
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(16), dp(8), dp(8), dp(8));
-        TextView title = new TextView(this);
-        title.setText(orderCode.isEmpty() ? "Ảnh POD" : "POD · " + orderCode);
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(16);
-        title.setMaxLines(1);
-        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        header.addView(title, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        titleView = new TextView(this);
+        titleView.setTextColor(Color.WHITE);
+        titleView.setTextSize(16);
+        titleView.setMaxLines(1);
+        titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        header.addView(titleView, new LinearLayout.LayoutParams(0, dp(48), 1f));
         Button closeButton = new Button(this);
         closeButton.setText("Đóng");
         closeButton.setOnClickListener(view -> finish());
@@ -107,8 +124,46 @@ public final class PaymentPodViewerActivity extends Activity {
         root.addView(imageFrame, new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        if (validPods.size() > 1) {
+            LinearLayout navRow = new LinearLayout(this);
+            navRow.setOrientation(LinearLayout.HORIZONTAL);
+            navRow.setGravity(Gravity.CENTER_VERTICAL);
+            navRow.setPadding(dp(16), dp(8), dp(16), dp(4));
+
+            prevButton = new Button(this);
+            prevButton.setText("◀ Trước");
+            prevButton.setAllCaps(false);
+            prevButton.setOnClickListener(v -> {
+                if (currentIndex > 0) {
+                    loadPreviewForIndex(currentIndex - 1);
+                }
+            });
+            navRow.addView(prevButton, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)));
+
+            pageIndicatorView = new TextView(this);
+            pageIndicatorView.setTextColor(Color.WHITE);
+            pageIndicatorView.setTextSize(14);
+            pageIndicatorView.setGravity(Gravity.CENTER);
+            navRow.addView(pageIndicatorView, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            nextButton = new Button(this);
+            nextButton.setText("Tiếp ▶");
+            nextButton.setAllCaps(false);
+            nextButton.setOnClickListener(v -> {
+                if (currentIndex < validPods.size() - 1) {
+                    loadPreviewForIndex(currentIndex + 1);
+                }
+            });
+            navRow.addView(nextButton, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)));
+
+            root.addView(navRow);
+        }
+
         saveButton = new Button(this);
-        saveButton.setText("Tải ảnh POD về thư viện");
+        saveButton.setText(defaultSaveButtonText());
         saveButton.setOnClickListener(view -> requestSavePermissionIfNeeded());
         LinearLayout.LayoutParams saveParams = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
@@ -135,21 +190,60 @@ public final class PaymentPodViewerActivity extends Activity {
         return root;
     }
 
-    private void loadPreview() {
+    private String defaultSaveButtonText() {
+        return validPods.size() > 1
+            ? ("Tải tất cả " + validPods.size() + " ảnh POD về thư viện")
+            : "Tải ảnh POD về thư viện";
+    }
+
+    private void updateHeaderAndControls() {
+        if (validPods.isEmpty()) return;
+        PaymentTrackingStore.PodItem current = validPods.get(currentIndex);
+        String prefix = validPods.size() > 1
+            ? ("POD " + (currentIndex + 1) + "/" + validPods.size())
+            : "POD";
+        if (titleView != null) {
+            titleView.setText(current.orderCode.isEmpty()
+                ? (validPods.size() > 1 ? ("Ảnh " + prefix) : "Ảnh POD")
+                : (prefix + " · " + current.orderCode));
+        }
+        if (pageIndicatorView != null) {
+            pageIndicatorView.setText((currentIndex + 1) + " / " + validPods.size());
+        }
+        if (prevButton != null) {
+            prevButton.setEnabled(currentIndex > 0);
+            prevButton.setAlpha(currentIndex > 0 ? 1f : 0.4f);
+        }
+        if (nextButton != null) {
+            nextButton.setEnabled(currentIndex < validPods.size() - 1);
+            nextButton.setAlpha(currentIndex < validPods.size() - 1 ? 1f : 0.4f);
+        }
+    }
+
+    private void loadPreviewForIndex(int targetIndex) {
+        if (targetIndex < 0 || targetIndex >= validPods.size()) return;
+        currentIndex = targetIndex;
+        updateHeaderAndControls();
+        final String targetPath = validPods.get(targetIndex).imagePath;
         progressBar.setVisibility(View.VISIBLE);
         imageExecutor.execute(() -> {
-            Bitmap bitmap = decodePreview(new File(sourcePath));
+            Bitmap bitmap = decodePreview(new File(targetPath));
             runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) {
+                if (isFinishing() || isDestroyed() || currentIndex != targetIndex) {
                     if (bitmap != null) bitmap.recycle();
                     return;
                 }
                 progressBar.setVisibility(View.GONE);
                 if (bitmap == null) {
                     Toast.makeText(this, "Không đọc được ảnh POD", Toast.LENGTH_SHORT).show();
-                    finish();
+                    if (validPods.size() == 1) finish();
                 } else {
+                    Bitmap old = currentBitmap;
+                    currentBitmap = bitmap;
                     imageView.setImageBitmap(bitmap);
+                    if (old != null && !old.isRecycled()) {
+                        old.recycle();
+                    }
                 }
             });
         });
@@ -216,12 +310,17 @@ public final class PaymentPodViewerActivity extends Activity {
 
     private void saveImage() {
         saveButton.setEnabled(false);
-        saveButton.setText("Đang lưu ảnh...");
+        saveButton.setText(validPods.size() > 1 ? "Đang lưu các ảnh..." : "Đang lưu ảnh...");
+        final List<PaymentTrackingStore.PodItem> toSave = new ArrayList<>(validPods);
         imageExecutor.execute(() -> {
             try {
-                PaymentReceiptImageExporter.save(this, sourcePath, orderCode);
+                int savedCount = 0;
+                for (PaymentTrackingStore.PodItem pod : toSave) {
+                    PaymentReceiptImageExporter.save(this, pod.imagePath, pod.orderCode);
+                    savedCount++;
+                }
                 boolean markedDone = false;
-                if (recordId != null && !recordId.isEmpty()) {
+                if (savedCount > 0 && recordId != null && !recordId.isEmpty()) {
                     JSONObject record = PaymentTrackingStore.findRecord(this, recordId);
                     if (record != null && "received".equals(record.optString("status"))) {
                         PaymentTrackingStore.setStatus(this, recordId, "done");
@@ -232,11 +331,15 @@ public final class PaymentPodViewerActivity extends Activity {
                 }
 
                 final boolean isDoneNow = markedDone;
+                final int finalSavedCount = savedCount;
+                final String savedPrefix = finalSavedCount > 1
+                    ? ("Đã lưu " + finalSavedCount + " ảnh POD trong Pictures/POD")
+                    : "Đã lưu ảnh trong Pictures/POD";
                 runOnUiThread(() -> Toast.makeText(
                     this,
                     isDoneNow
-                        ? "Đã lưu ảnh trong Pictures/POD và chuyển sang Đã xong (Done)"
-                        : "Đã lưu ảnh trong Pictures/POD",
+                        ? (savedPrefix + " và chuyển sang Đã xong (Done)")
+                        : savedPrefix,
                     Toast.LENGTH_LONG
                 ).show());
             } catch (Exception error) {
@@ -249,7 +352,7 @@ public final class PaymentPodViewerActivity extends Activity {
                 runOnUiThread(() -> {
                     if (!isFinishing() && !isDestroyed()) {
                         saveButton.setEnabled(true);
-                        saveButton.setText("Tải ảnh POD về thư viện");
+                        saveButton.setText(defaultSaveButtonText());
                     }
                 });
             }
@@ -274,6 +377,10 @@ public final class PaymentPodViewerActivity extends Activity {
     @Override
     protected void onDestroy() {
         imageExecutor.shutdown();
+        if (currentBitmap != null && !currentBitmap.isRecycled()) {
+            currentBitmap.recycle();
+            currentBitmap = null;
+        }
         super.onDestroy();
     }
 }

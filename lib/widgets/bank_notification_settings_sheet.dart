@@ -191,6 +191,10 @@ class _BankNotificationSettingsSheetState
   bool _enabled = false;
   bool _listenerGranted = false;
   String _configuredAccountNumber = '';
+  List<String> _extraAccounts = <String>[];
+  bool _extraAccountsModified = false;
+  final TextEditingController _extraAccountController = TextEditingController();
+  String? _extraAccountError;
   List<BankNotificationAppPreset> _presets = List<BankNotificationAppPreset>.of(
     kDefaultBankNotifPresets,
   );
@@ -205,6 +209,7 @@ class _BankNotificationSettingsSheetState
 
   @override
   void dispose() {
+    _extraAccountController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -226,6 +231,7 @@ class _BankNotificationSettingsSheetState
       final listenerGranted = raw?['listenerGranted'] == true;
       final configuredAccount =
           raw?['configuredAccountNumber']?.toString().trim() ?? '';
+      final extraAccounts = _parseStringList(raw?['extraAccounts']);
       final parsedPresets = _parsePresets(raw?['presets']);
       final presets = parsedPresets.isEmpty
           ? List<BankNotificationAppPreset>.of(kDefaultBankNotifPresets)
@@ -236,6 +242,8 @@ class _BankNotificationSettingsSheetState
         _enabled = enabled;
         _listenerGranted = listenerGranted;
         _configuredAccountNumber = configuredAccount;
+        _extraAccounts = extraAccounts;
+        _extraAccountsModified = false;
         _presets = _sortPresetsInstalledFirst(presets);
         _selectedPackages = selectedPackages;
         _loading = false;
@@ -246,6 +254,8 @@ class _BankNotificationSettingsSheetState
         _enabled = false;
         _listenerGranted = false;
         _configuredAccountNumber = '';
+        _extraAccounts = <String>[];
+        _extraAccountsModified = false;
         _presets = _sortPresetsInstalledFirst(kDefaultBankNotifPresets);
         _selectedPackages = <String>{};
         _loading = false;
@@ -296,6 +306,58 @@ class _BankNotificationSettingsSheetState
       if (value.isNotEmpty) out.add(value);
     }
     return out;
+  }
+
+  List<String> _parseStringList(Object? raw) {
+    if (raw is! List) return <String>[];
+    final seen = <String>{};
+    final out = <String>[];
+    for (final item in raw) {
+      final value = item?.toString().trim() ?? '';
+      if (value.isNotEmpty && seen.add(value.toUpperCase())) {
+        out.add(value);
+      }
+    }
+    return out;
+  }
+
+  void _addExtraAccount() {
+    final cleaned = _extraAccountController.text
+        .trim()
+        .replaceAll(RegExp(r'[\s\-.]'), '');
+    if (!RegExp(r'^[A-Za-z0-9]{4,19}$').hasMatch(cleaned)) {
+      setState(() {
+        _extraAccountError = 'Nhập STK hợp lệ (4–19 chữ số/ký tự).';
+      });
+      return;
+    }
+    if (_extraAccounts.length >= 10) {
+      setState(() {
+        _extraAccountError = 'Tối đa 10 STK phụ.';
+      });
+      return;
+    }
+    final upper = cleaned.toUpperCase();
+    if (_extraAccounts.any((a) => a.toUpperCase() == upper) ||
+        _configuredAccountNumber.trim().toUpperCase() == upper) {
+      setState(() {
+        _extraAccountError = 'STK này đã có trong danh sách.';
+      });
+      return;
+    }
+    setState(() {
+      _extraAccounts = <String>[..._extraAccounts, cleaned];
+      _extraAccountsModified = true;
+      _extraAccountError = null;
+      _extraAccountController.clear();
+    });
+  }
+
+  void _removeExtraAccount(String account) {
+    setState(() {
+      _extraAccounts = _extraAccounts.where((a) => a != account).toList();
+      _extraAccountsModified = true;
+    });
   }
 
   List<BankNotificationAppPreset> _sortPresetsInstalledFirst(
@@ -378,10 +440,16 @@ class _BankNotificationSettingsSheetState
     final packages = _orderedSelectedPackages();
     final messenger = ScaffoldMessenger.maybeOf(context);
     try {
-      await widget.channel.invokeMethod<bool>('saveBankNotifMatchConfig', {
+      final payload = <String, dynamic>{
         'enabled': _enabled,
         'packages': packages,
-      });
+        if (_extraAccountsModified || _extraAccounts.isNotEmpty)
+          'extraAccounts': _extraAccounts,
+      };
+      await widget.channel.invokeMethod<bool>(
+        'saveBankNotifMatchConfig',
+        payload,
+      );
       if (!mounted) return;
       Navigator.of(context).pop(true);
       final String message;
@@ -547,6 +615,100 @@ class _BankNotificationSettingsSheetState
               ),
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExtraAccountsSection() {
+    return Container(
+      key: const ValueKey('bank_notif_extra_stk_section'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.grey.shade50,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.grey.shade300),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text(
+            'STK nhận tiền phụ (nếu dùng thêm ngân hàng khác)',
+            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            'Giúp đối chiếu thêm các STK bạn ghi trong mẫu SMS tuyến khác ngoài STK VietQR chính.',
+            style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const ValueKey('bank_notif_extra_stk_input'),
+                  controller: _extraAccountController,
+                  keyboardType: TextInputType.text,
+                  textCapitalization: TextCapitalization.characters,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.allow(RegExp(r'[0-9A-Za-z]')),
+                    LengthLimitingTextInputFormatter(19),
+                  ],
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: 'Nhập STK phụ (VD: 88889999)',
+                    errorText: _extraAccountError,
+                    border: const OutlineInputBorder(),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                  ),
+                  onSubmitted: (_) => _addExtraAccount(),
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                key: const ValueKey('bank_notif_add_extra_stk_button'),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                ),
+                onPressed: _addExtraAccount,
+                child: const Text('Thêm'),
+              ),
+            ],
+          ),
+          if (_extraAccounts.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: _extraAccounts.map((acct) {
+                final masked =
+                    maskBankAccountNumber(acct) ??
+                    (acct.length > 4
+                        ? '****${acct.substring(acct.length - 4)}'
+                        : acct);
+                return InputChip(
+                  key: ValueKey('bank_notif_extra_stk_chip_$acct'),
+                  visualDensity: VisualDensity.compact,
+                  avatar: const Icon(Icons.account_balance, size: 14),
+                  label: Text(
+                    'STK đuôi $masked',
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                  onDeleted: () => _removeExtraAccount(acct),
+                );
+              }).toList(),
+            ),
+          ],
         ],
       ),
     );
@@ -734,6 +896,8 @@ class _BankNotificationSettingsSheetState
                           runSpacing: 6,
                           children: _presets.map(_buildBankChip).toList(),
                         ),
+                        const SizedBox(height: 12),
+                        _buildExtraAccountsSection(),
                         const SizedBox(height: 12),
                         Container(
                           width: double.infinity,

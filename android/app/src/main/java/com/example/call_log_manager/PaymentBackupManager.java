@@ -259,6 +259,7 @@ final class PaymentBackupManager {
                 for (int index = 0; index < source.length(); index++) {
                     JSONObject record = new JSONObject(source.getJSONObject(index).toString());
                     if (!record.has("channel")) record.put("channel", "sms");
+                    Map<String, String> canonicalToEntryName = new HashMap<>();
                     for (String field : new String[] {"imagePath", "qrImagePath"}) {
                         String path = record.optString(field, "");
                         if (path.isEmpty()) continue;
@@ -272,6 +273,31 @@ final class PaymentBackupManager {
                             + ("imagePath".equals(field) ? "-image.jpg" : "-qr.png");
                         record.put(field, name);
                         receiptImages.put(name, image);
+                        canonicalToEntryName.put(image.getPath(), name);
+                    }
+                    JSONArray podItems = record.optJSONArray("podItems");
+                    if (podItems != null) {
+                        for (int podIdx = 0; podIdx < podItems.length(); podIdx++) {
+                            JSONObject podObj = podItems.optJSONObject(podIdx);
+                            if (podObj == null) continue;
+                            String podPath = podObj.optString("imagePath", "");
+                            if (podPath.isEmpty()) continue;
+                            File podImage = allowedPaymentImage(context, podPath);
+                            if (podImage == null || !podImage.isFile()) {
+                                podObj.put("imagePath", "");
+                                missingReceiptImages++;
+                                continue;
+                            }
+                            String existingEntry = canonicalToEntryName.get(podImage.getPath());
+                            if (existingEntry != null) {
+                                podObj.put("imagePath", existingEntry);
+                            } else {
+                                String podEntryName = "receipts/" + index + "-pod-" + podIdx + ".jpg";
+                                podObj.put("imagePath", podEntryName);
+                                receiptImages.put(podEntryName, podImage);
+                                canonicalToEntryName.put(podImage.getPath(), podEntryName);
+                            }
+                        }
                     }
                     records.put(record);
                 }
@@ -540,7 +566,7 @@ final class PaymentBackupManager {
                         totalUncompressed += copyBounded(zip, buffer, MAX_ENTRY_BYTES);
                         barcodeHistoryBytes = buffer.toByteArray();
                     } else if (validV1ImageName(name) || validV2ReceiptImageName(name)) {
-                        if (stagedPaymentImages.size() >= MAX_RECORDS * 2) {
+                        if (stagedPaymentImages.size() >= MAX_RECORDS * 20) {
                             throw new IllegalArgumentException("Tệp sao lưu có quá nhiều ảnh đối soát.");
                         }
                         File stagedFile = createStagedFile(stagingCanonical, "pay_" + name.replace('/', '_'));
@@ -755,6 +781,8 @@ final class PaymentBackupManager {
         boolean verified = Boolean.TRUE.equals(accountSettings.get("verified"));
         boolean useOfflineDynamicVietQr = !accountSettings.containsKey("useOfflineDynamicVietQr")
             || Boolean.TRUE.equals(accountSettings.get("useOfflineDynamicVietQr"));
+        boolean prefillQrAmount = !accountSettings.containsKey("prefillQrAmount")
+            || Boolean.TRUE.equals(accountSettings.get("prefillQrAmount"));
         boolean configured = !bankBin.isEmpty() && !accountNumber.isEmpty() && !accountName.isEmpty();
 
         JSONObject accountJson = new JSONObject()
@@ -765,7 +793,8 @@ final class PaymentBackupManager {
             .put("accountNumber", accountNumber)
             .put("accountName", accountName)
             .put("verified", verified)
-            .put("useOfflineDynamicVietQr", useOfflineDynamicVietQr);
+            .put("useOfflineDynamicVietQr", useOfflineDynamicVietQr)
+            .put("prefillQrAmount", prefillQrAmount);
         root.put("paymentAccount", accountJson);
 
         // Allowlist ONLY opt-in Bank SMS Match settings
@@ -777,6 +806,21 @@ final class PaymentBackupManager {
             .put("bank_sms_match_enabled", PaymentTrackingStore.isBankSmsMatchEnabled(context))
             .put("bank_sms_match_senders", sendersArray);
         root.put("bankSmsMatch", bankSmsMatch);
+
+        // Allowlist ONLY opt-in Bank Notification Match settings (packages + extra receiving STKs)
+        JSONArray notifPackagesArray = new JSONArray();
+        for (String pkg : PaymentTrackingStore.getBankNotifMatchPackages(context)) {
+            notifPackagesArray.put(pkg);
+        }
+        JSONArray extraAccountsArray = new JSONArray();
+        for (String acct : PaymentTrackingStore.getBankNotifExtraAccounts(context)) {
+            extraAccountsArray.put(acct);
+        }
+        JSONObject bankNotifMatch = new JSONObject()
+            .put("enabled", PaymentTrackingStore.isBankNotifMatchEnabled(context))
+            .put("packages", notifPackagesArray)
+            .put("extraAccounts", extraAccountsArray);
+        root.put("bankNotifMatch", bankNotifMatch);
 
         // Optional H3.3 multi-carrier profile & route SMS presets (backward compatible with older backups)
         root.put("carrierProfile", CarrierAppLauncher.exportForBackup(context));
@@ -912,6 +956,24 @@ final class PaymentBackupManager {
                     throw new IllegalArgumentException("Bản sao thiếu ảnh của một khoản.");
                 }
             }
+            JSONArray podItems = record.optJSONArray("podItems");
+            if (podItems != null) {
+                for (int podIdx = 0; podIdx < podItems.length(); podIdx++) {
+                    JSONObject podObj = podItems.optJSONObject(podIdx);
+                    if (podObj == null) continue;
+                    String podName = podObj.optString("imagePath", "");
+                    if (podName.isEmpty()) continue;
+                    boolean validPodName = strictImages
+                        ? validV1ImageName(podName)
+                        : (validV2ReceiptImageName(podName) || validV1ImageName(podName));
+                    if (!validPodName) {
+                        throw new IllegalArgumentException("Đường dẫn ảnh POD trong bản sao không hợp lệ.");
+                    }
+                    if (strictImages && !stagedImages.containsKey(podName)) {
+                        throw new IllegalArgumentException("Bản sao thiếu ảnh POD của một khoản.");
+                    }
+                }
+            }
         }
     }
 
@@ -965,6 +1027,7 @@ final class PaymentBackupManager {
             if (PaymentTrackingStore.findRecord(context, id) != null) {
                 continue;
             }
+            Map<String, String> restoredEntryToPath = new HashMap<>();
             for (String field : new String[] {"imagePath", "qrImagePath"}) {
                 String name = record.optString(field, "");
                 if (name.isEmpty()) continue;
@@ -987,7 +1050,42 @@ final class PaymentBackupManager {
                      OutputStream imageOutput = new BufferedOutputStream(new FileOutputStream(target))) {
                     copyBounded(imageInput, imageOutput, MAX_ENTRY_BYTES);
                 }
-                record.put(field, target.getAbsolutePath());
+                String restoredPath = target.getAbsolutePath();
+                record.put(field, restoredPath);
+                restoredEntryToPath.put(name, restoredPath);
+            }
+            JSONArray podItems = record.optJSONArray("podItems");
+            if (podItems != null) {
+                for (int podIdx = 0; podIdx < podItems.length(); podIdx++) {
+                    JSONObject podObj = podItems.optJSONObject(podIdx);
+                    if (podObj == null) continue;
+                    String podName = podObj.optString("imagePath", "");
+                    if (podName.isEmpty()) continue;
+                    String reused = restoredEntryToPath.get(podName);
+                    if (reused != null) {
+                        podObj.put("imagePath", reused);
+                        continue;
+                    }
+                    File staged = stagedImages.get(podName);
+                    if (staged == null || !staged.isFile()) {
+                        if (strictImages) {
+                            throw new IllegalArgumentException("Bản sao thiếu ảnh POD của một khoản.");
+                        }
+                        podObj.put("imagePath", "");
+                        missingImages++;
+                        continue;
+                    }
+                    File target = new File(restoredCanonical, "backup-" + UUID.randomUUID() + ".jpg");
+                    ensureInsideDir(restoredCanonical, target);
+                    createdImages.add(target);
+                    try (InputStream imageInput = new BufferedInputStream(new FileInputStream(staged));
+                         OutputStream imageOutput = new BufferedOutputStream(new FileOutputStream(target))) {
+                        copyBounded(imageInput, imageOutput, MAX_ENTRY_BYTES);
+                    }
+                    String restoredPath = target.getAbsolutePath();
+                    podObj.put("imagePath", restoredPath);
+                    restoredEntryToPath.put(podName, restoredPath);
+                }
             }
             additions.put(record);
         }
@@ -1202,6 +1300,7 @@ final class PaymentBackupManager {
             String accountName = account.optString("accountName", "").trim();
             boolean verified = account.optBoolean("verified", false);
             boolean useOfflineDynamicVietQr = account.optBoolean("useOfflineDynamicVietQr", true);
+            boolean prefillQrAmount = account.optBoolean("prefillQrAmount", true);
             if (!bankBin.isEmpty() && !accountNumber.isEmpty() && !accountName.isEmpty()) {
                 accountRestored = PaymentQrShareManager.saveSettings(
                     context,
@@ -1211,7 +1310,8 @@ final class PaymentBackupManager {
                     accountNumber,
                     accountName,
                     verified,
-                    useOfflineDynamicVietQr
+                    useOfflineDynamicVietQr,
+                    prefillQrAmount
                 );
             }
         }
@@ -1234,6 +1334,35 @@ final class PaymentBackupManager {
             templatesRestored = true;
         }
 
+        JSONObject bankNotifMatch = data.optJSONObject("bankNotifMatch");
+        if (bankNotifMatch != null) {
+            boolean enabled = bankNotifMatch.optBoolean("enabled", false);
+            List<String> packages = null;
+            JSONArray rawPackages = bankNotifMatch.optJSONArray("packages");
+            if (rawPackages != null) {
+                packages = new ArrayList<>(rawPackages.length());
+                for (int i = 0; i < rawPackages.length(); i++) {
+                    String p = rawPackages.optString(i, "").trim();
+                    if (!p.isEmpty()) {
+                        packages.add(p);
+                    }
+                }
+            }
+            List<String> extraAccounts = null;
+            JSONArray rawExtra = bankNotifMatch.optJSONArray("extraAccounts");
+            if (rawExtra != null) {
+                extraAccounts = new ArrayList<>(rawExtra.length());
+                for (int i = 0; i < rawExtra.length(); i++) {
+                    String a = rawExtra.optString(i, "").trim();
+                    if (!a.isEmpty()) {
+                        extraAccounts.add(a);
+                    }
+                }
+            }
+            PaymentTrackingStore.saveBankNotifMatchConfig(context, enabled, packages, extraAccounts);
+            templatesRestored = true;
+        }
+
         return new TemplatesRestoreResult(templatesRestored, accountRestored);
     }
 
@@ -1253,6 +1382,7 @@ final class PaymentBackupManager {
             }
             if (!values.isEmpty()) {
                 AppSettingsStore.saveFromMap(context, values);
+                FloatingWindowService.refreshOverlayConfigIfVisible();
                 restored = true;
             }
         }
@@ -1367,7 +1497,7 @@ final class PaymentBackupManager {
     }
 
     private static boolean validV2ReceiptImageName(String name) {
-        return name != null && name.matches("receipts/[0-9]+-(?:image\\.jpg|qr\\.png)");
+        return name != null && name.matches("receipts/[0-9]+-(?:image\\.jpg|qr\\.png|pod-[0-9]+\\.jpg)");
     }
 
     private static boolean validBarcodePhotoName(String name) {

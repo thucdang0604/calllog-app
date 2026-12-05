@@ -149,6 +149,9 @@ class _PaymentReconciliationScreenState
   );
 
   List<_PaymentRecord> _records = [];
+  List<_UnmatchedBankCredit> _unmatchedCredits = [];
+  bool _unmatchedTrayExpanded = true;
+  final Set<String> _retryingSmsIds = <String>{};
   final _searchController = TextEditingController();
   late TabController _tabController;
   String _channelFilter = 'all';
@@ -216,6 +219,8 @@ class _PaymentReconciliationScreenState
             record.phone.toLowerCase().contains(query) ||
             record.amount.toLowerCase().contains(query) ||
             record.orderCode.toLowerCase().contains(query) ||
+            record.allOrderCodes.any((c) => c.toLowerCase().contains(query)) ||
+            record.transferMemo.toLowerCase().contains(query) ||
             record.message.toLowerCase().contains(query) ||
             record.replyMessage.toLowerCase().contains(query);
         if (!matches) continue;
@@ -263,6 +268,15 @@ class _PaymentReconciliationScreenState
 
   List<_PaymentRecord> get _allDone =>
       _records.where((record) => record.isDone).toList();
+
+  List<_PaymentRecord> get _failedSmsRecords => _records
+      .where(
+        (record) =>
+            record.isPending &&
+            record.channel == 'sms' &&
+            record.smsStatus == 'failed',
+      )
+      .toList();
 
   @override
   void initState() {
@@ -322,6 +336,20 @@ class _PaymentReconciliationScreenState
               .toList()
             ..sort((a, b) => b.sortTime.compareTo(a.sortTime));
 
+      List<_UnmatchedBankCredit> unmatchedCredits = const [];
+      try {
+        final rawUnmatched = await _channel.invokeListMethod<dynamic>(
+          'getUnmatchedBankCredits',
+        );
+        unmatchedCredits = (rawUnmatched ?? const <dynamic>[])
+            .whereType<Map<dynamic, dynamic>>()
+            .map(_UnmatchedBankCredit.fromMap)
+            .where((item) => item.id.isNotEmpty && item.amountVnd > 0)
+            .toList();
+      } catch (_) {
+        // Older platform mocks in widget tests may not handle getUnmatchedBankCredits.
+      }
+
       if (!mounted) return;
       final previousById = <String, _PaymentRecord>{
         for (final existing in _records) existing.id: existing,
@@ -347,6 +375,7 @@ class _PaymentReconciliationScreenState
       }
       setState(() {
         _records = records;
+        _unmatchedCredits = unmatchedCredits;
         _isLoading = false;
         _error = null;
         if (!_didApplyInitialTabJump &&
@@ -792,12 +821,15 @@ class _PaymentReconciliationScreenState
     await _loadRecords(showLoading: false);
   }
 
-  Future<void> _recapturePod(_PaymentRecord record) async {
+  Future<void> _recapturePod(_PaymentRecord record, {bool appendPod = false}) async {
     try {
       _pendingRecaptureRefresh = true;
+      final args = appendPod
+          ? <String, dynamic>{'id': record.id, 'appendPod': true}
+          : <String, dynamic>{'id': record.id};
       final launched = await _channel.invokeMethod<bool>(
         'recapturePaymentOrder',
-        {'id': record.id},
+        args,
       );
       if (launched == true) {
         await _loadRecords(showLoading: false);
@@ -1553,6 +1585,12 @@ class _PaymentReconciliationScreenState
   }
 
   Widget _buildPendingTab(List<_PaymentRecord> records) {
+    final failedSms = _failedSmsRecords;
+    final hasAnyContent =
+        records.isNotEmpty ||
+        _unmatchedCredits.isNotEmpty ||
+        failedSms.isNotEmpty;
+
     return Builder(
       builder: (context) => CustomScrollView(
         key: const PageStorageKey<String>('payment_tab_pending'),
@@ -1561,14 +1599,28 @@ class _PaymentReconciliationScreenState
           SliverOverlapInjector(
             handle: NestedScrollView.sliverOverlapAbsorberHandleFor(context),
           ),
-          if (records.isEmpty)
+          if (_unmatchedCredits.isNotEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+              sliver: SliverToBoxAdapter(
+                child: _buildUnmatchedCreditsTray(records),
+              ),
+            ),
+          if (failedSms.isNotEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+              sliver: SliverToBoxAdapter(
+                child: _buildFailedSmsBanner(failedSms),
+              ),
+            ),
+          if (!hasAnyContent)
             SliverPadding(
               padding: const EdgeInsets.all(24),
               sliver: SliverToBoxAdapter(
                 child: _buildEmptyState('Không có khoản nào đang chờ chuyển.'),
               ),
             )
-          else
+          else if (records.isNotEmpty)
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
               sliver: SliverList(
@@ -1578,10 +1630,442 @@ class _PaymentReconciliationScreenState
                   childCount: records.length,
                 ),
               ),
-            ),
+            )
+          else
+            const SliverToBoxAdapter(child: SizedBox(height: 24)),
         ],
       ),
     );
+  }
+
+  Widget _buildUnmatchedCreditsTray(List<_PaymentRecord> pendingRecords) {
+    return Container(
+      key: const ValueKey('unmatched_bank_credits_tray'),
+      decoration: BoxDecoration(
+        color: Colors.amber.shade50,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.orange.shade300, width: 1.2),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          InkWell(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
+            onTap: () => setState(
+              () => _unmatchedTrayExpanded = !_unmatchedTrayExpanded,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.account_balance_wallet_outlined,
+                    size: 18,
+                    color: Colors.deepOrange.shade700,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Tiền về chưa khớp (${_unmatchedCredits.length})',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.deepOrange.shade900,
+                      ),
+                    ),
+                  ),
+                  if (_unmatchedCredits.length >= 2)
+                    TextButton(
+                      key: const ValueKey('unmatched_credits_clear_all_button'),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        foregroundColor: Colors.deepOrange.shade800,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      onPressed: _clearAllUnmatchedCredits,
+                      child: const Text('Bỏ qua hết', style: TextStyle(fontSize: 12)),
+                    ),
+                  Icon(
+                    _unmatchedTrayExpanded
+                        ? Icons.expand_less
+                        : Icons.expand_more,
+                    color: Colors.deepOrange.shade700,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_unmatchedTrayExpanded) ...[
+            Divider(height: 1, color: Colors.orange.shade200),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: _unmatchedCredits
+                    .map(
+                      (credit) => Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: _buildUnmatchedCreditCard(
+                          credit,
+                          pendingRecords,
+                        ),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildUnmatchedCreditCard(
+    _UnmatchedBankCredit credit,
+    List<_PaymentRecord> pendingRecords,
+  ) {
+    final sourceLabel = credit.source == 'sms' ? 'SMS' : 'Thông báo';
+    final timeText = _formatTime(credit.receivedAt);
+
+    return Container(
+      key: ValueKey('unmatched_credit_card_${credit.id}'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.orange.shade200),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                '${credit.bankName.isEmpty ? 'Ngân hàng' : credit.bankName} · +${formatVndAmount(credit.amountVnd)}',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.deepOrange.shade900,
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.orange.shade100,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  '$sourceLabel · $timeText',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.deepOrange.shade900,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (credit.suggestedLabel.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.teal.shade50,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: Colors.teal.shade200),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.auto_awesome,
+                    size: 14,
+                    color: Colors.teal.shade800,
+                  ),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      credit.suggestedLabel,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.teal.shade900,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (credit.snippet.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              credit.snippet,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11.5, color: Colors.blueGrey.shade700),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              FilledButton.icon(
+                key: ValueKey('unmatched_credit_link_${credit.id}'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: Colors.deepOrange.shade700,
+                  foregroundColor: Colors.white,
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  textStyle: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                onPressed: pendingRecords.isEmpty
+                    ? null
+                    : () => _openLinkUnmatchedCreditSheet(
+                          credit,
+                          pendingRecords,
+                        ),
+                icon: const Icon(Icons.link, size: 15),
+                label: Text(
+                  credit.suggestedRecordIds.length >= 2
+                      ? 'Ghép ${credit.suggestedRecordIds.length} đơn gợi ý'
+                      : 'Ghép đơn',
+                ),
+              ),
+              TextButton(
+                key: ValueKey('unmatched_credit_dismiss_${credit.id}'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  foregroundColor: Colors.grey.shade700,
+                ),
+                onPressed: () => _dismissUnmatchedCredit(credit.id),
+                child: const Text('Bỏ qua', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFailedSmsBanner(List<_PaymentRecord> failedRecords) {
+    return Container(
+      key: const ValueKey('failed_sms_banner'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.red.shade50,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.red.shade300),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.sms_failed_outlined,
+                size: 18,
+                color: Colors.red.shade800,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'SMS gửi lỗi (${failedRecords.length}) — ảnh POD vẫn được giữ nguyên',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.red.shade900,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ...failedRecords.map((rec) {
+            final retrying = _retryingSmsIds.contains(rec.id);
+            final title = rec.orderCode.isNotEmpty
+                ? '${rec.orderCode} · ${rec.phone}'
+                : rec.phone;
+            final podCount = rec.imagePodItems.length;
+            final podNote = podCount > 0 ? ' · $podCount POD' : '';
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.red.shade200),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Text(
+                            '${formatVndAmount(rec.amountValue)}$podNote',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: Colors.red.shade800,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.icon(
+                      key: ValueKey('retry_failed_sms_${rec.id}'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.red.shade700,
+                        foregroundColor: Colors.white,
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        textStyle: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      onPressed: retrying ? null : () => _retryFailedSms(rec),
+                      icon: retrying
+                          ? const SizedBox(
+                              width: 13,
+                              height: 13,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.refresh, size: 15),
+                      label: Text(retrying ? 'Đang gửi...' : 'Gửi lại SMS'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openLinkUnmatchedCreditSheet(
+    _UnmatchedBankCredit credit,
+    List<_PaymentRecord> pendingRecords,
+  ) async {
+    final result = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _LinkUnmatchedCreditSheet(
+        credit: credit,
+        pendingRecords: pendingRecords,
+        onConfirm: (selectedIds, markReceived) async {
+          final linked = await _channel.invokeMethod<bool>(
+            'linkUnmatchedBankCredit',
+            {
+              'creditId': credit.id,
+              'recordIds': selectedIds,
+              'markReceived': markReceived,
+            },
+          );
+          return linked == true;
+        },
+      ),
+    );
+    if (result == true && mounted) {
+      await _loadRecords(showLoading: false);
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Đã ghép khoản tiền về vào đơn đã chọn.'),
+          ),
+        );
+    }
+  }
+
+  Future<void> _dismissUnmatchedCredit(String creditId) async {
+    try {
+      await _channel.invokeMethod<bool>('dismissUnmatchedBankCredit', {
+        'creditId': creditId,
+      });
+      await _loadRecords(showLoading: false);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text('Không bỏ qua được khoản này: $error')),
+      );
+    }
+  }
+
+  Future<void> _clearAllUnmatchedCredits() async {
+    try {
+      await _channel.invokeMethod<int>('clearUnmatchedBankCredits');
+      await _loadRecords(showLoading: false);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text('Không xóa được danh sách chưa khớp: $error')),
+      );
+    }
+  }
+
+  Future<void> _retryFailedSms(_PaymentRecord record) async {
+    if (_retryingSmsIds.contains(record.id)) return;
+    setState(() => _retryingSmsIds.add(record.id));
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      await _channel.invokeMethod<bool>('retryFailedSmsSession', {
+        'id': record.id,
+      });
+      await _loadRecords(showLoading: false);
+      if (!mounted) return;
+      messenger
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text('Đang gửi lại SMS tới ${record.phone}...')),
+        );
+    } catch (error) {
+      if (!mounted) return;
+      messenger?.showSnackBar(
+        SnackBar(content: Text('Không gửi lại được SMS: $error')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _retryingSmsIds.remove(record.id));
+      }
+    }
   }
 
   Widget _buildReceivedTab(
@@ -1841,8 +2325,8 @@ class _PaymentReconciliationScreenState
         ? ClipRRect(
             borderRadius: BorderRadius.circular(8),
             child: Image.file(
-              File(record.imagePath),
-              key: ValueKey('${record.imagePath}_${record.capturedAt}'),
+              File(record.primaryImagePath),
+              key: ValueKey('${record.primaryImagePath}_${record.capturedAt}'),
               width: 48,
               height: 48,
               cacheWidth: (48 * MediaQuery.of(context).devicePixelRatio)
@@ -1868,6 +2352,24 @@ class _PaymentReconciliationScreenState
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
             ),
+            if (record.effectiveOrderCount >= 2)
+              Container(
+                key: ValueKey('payment_multi_order_badge_${record.id}'),
+                margin: const EdgeInsets.only(right: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.indigo.shade100,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  '${record.effectiveOrderCount} đơn',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: Colors.indigo.shade900,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
             if (status == 'done')
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -1926,7 +2428,9 @@ class _PaymentReconciliationScreenState
                         children: [
                           Flexible(
                             child: Text(
-                              'Mã đơn: ${record.orderCode}',
+                              record.allOrderCodes.length >= 2
+                                  ? 'Mã đơn: ${record.orderCode} (+${record.allOrderCodes.length - 1})'
+                                  : 'Mã đơn: ${record.orderCode}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -1983,7 +2487,7 @@ class _PaymentReconciliationScreenState
                 onChanged: (value) => _setReceived(record, value ?? false),
               ),
             if (status == 'received') ...[
-              if (record.imagePath.isNotEmpty)
+              if (record.hasImage)
                 IconButton(
                   visualDensity: VisualDensity.compact,
                   constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
@@ -2022,6 +2526,8 @@ class _PaymentReconciliationScreenState
               onSelected: (action) {
                 if (action == 'recapture_pod') {
                   _recapturePod(record);
+                } else if (action == 'append_pod') {
+                  _recapturePod(record, appendPod: true);
                 } else if (action == 'uncheck_received') {
                   _setReceived(record, false);
                 } else if (action == 'delete') {
@@ -2036,6 +2542,16 @@ class _PaymentReconciliationScreenState
                       Icon(Icons.camera_alt_outlined, size: 18),
                       SizedBox(width: 8),
                       Text('Quét bù / Chụp lại POD'),
+                    ],
+                  ),
+                ),
+                const PopupMenuItem(
+                  value: 'append_pod',
+                  child: Row(
+                    children: [
+                      Icon(Icons.add_a_photo_outlined, size: 18),
+                      SizedBox(width: 8),
+                      Text('Chụp thêm ảnh POD'),
                     ],
                   ),
                 ),
@@ -2133,6 +2649,28 @@ class _PaymentReconciliationScreenState
   }
 }
 
+class _PodItem {
+  const _PodItem({
+    required this.orderCode,
+    required this.imagePath,
+    required this.capturedAt,
+  });
+
+  final String orderCode;
+  final String imagePath;
+  final int capturedAt;
+
+  bool get hasImage => imagePath.trim().isNotEmpty;
+
+  factory _PodItem.fromMap(Map<dynamic, dynamic> map) {
+    return _PodItem(
+      orderCode: map['orderCode']?.toString().trim() ?? '',
+      imagePath: map['imagePath']?.toString().trim() ?? '',
+      capturedAt: (map['capturedAt'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 class _PaymentRecord {
   static final RegExp _nonDigitRegExp = RegExp(r'[^0-9]');
 
@@ -2152,6 +2690,9 @@ class _PaymentRecord {
     required this.doneAt,
     required this.message,
     required this.orderCode,
+    this.orderCount = 1,
+    this.podItems = const <_PodItem>[],
+    this.transferMemo = '',
     required this.imagePath,
     required this.capturedAt,
     required this.customerReplied,
@@ -2167,6 +2708,7 @@ class _PaymentRecord {
     this.bankMatchSource = '',
     this.bankMatchReason = '',
     this.bankMatchAccountMatched = false,
+    this.bankMatchAmountDiff = 0,
   });
 
   final String id;
@@ -2179,7 +2721,45 @@ class _PaymentRecord {
   bool get isPending => status == 'pending';
   bool get isReceived => status == 'received';
   bool get isDone => status == 'done';
-  bool get hasImage => imagePath.trim().isNotEmpty;
+  List<_PodItem> get imagePodItems {
+    final withImages = podItems.where((item) => item.hasImage).toList();
+    if (withImages.isNotEmpty) return withImages;
+    if (imagePath.trim().isNotEmpty) {
+      return <_PodItem>[
+        _PodItem(
+          orderCode: orderCode.trim(),
+          imagePath: imagePath.trim(),
+          capturedAt: capturedAt,
+        ),
+      ];
+    }
+    return const <_PodItem>[];
+  }
+
+  bool get hasImage => imagePodItems.isNotEmpty;
+  String get primaryImagePath =>
+      imagePodItems.isNotEmpty ? imagePodItems.first.imagePath : imagePath;
+  int get effectiveOrderCount {
+    final base = orderCount > podItems.length ? orderCount : podItems.length;
+    return base < 1 ? 1 : base;
+  }
+
+  List<String> get allOrderCodes {
+    final codes = <String>[];
+    final seen = <String>{};
+    final primary = orderCode.trim();
+    if (primary.isNotEmpty && seen.add(primary)) {
+      codes.add(primary);
+    }
+    for (final item in podItems) {
+      final c = item.orderCode.trim();
+      if (c.isNotEmpty && seen.add(c)) {
+        codes.add(c);
+      }
+    }
+    return codes;
+  }
+
   bool get isTrackable =>
       channel == 'zalo' ||
       smsStatus == 'sent' ||
@@ -2194,6 +2774,9 @@ class _PaymentRecord {
   final int doneAt;
   final String message;
   final String orderCode;
+  final int orderCount;
+  final List<_PodItem> podItems;
+  final String transferMemo;
   final String imagePath;
   final int capturedAt;
   final bool customerReplied;
@@ -2209,9 +2792,25 @@ class _PaymentRecord {
   final String bankMatchSource;
   final String bankMatchReason;
   final bool bankMatchAccountMatched;
+  final int bankMatchAmountDiff;
 
   bool get isNotificationBankMatch =>
       bankMatchSource.trim().toLowerCase() == 'notification';
+
+  int get effectiveBankMatchAmountDiff {
+    if (bankMatchAmountDiff != 0) return bankMatchAmountDiff;
+    final reason = bankMatchReason.trim();
+    if (reason == 'memo_amount_diff' ||
+        reason == 'order_code_amount_diff' ||
+        reason == 'phone_amount_diff' ||
+        reason == 'manual_link') {
+      final matchedVnd = parsePaymentAmountVnd(bankMatchAmount);
+      if (matchedVnd > 0 && amountValue > 0) {
+        return matchedVnd - amountValue;
+      }
+    }
+    return 0;
+  }
 
   String get formattedBankMatchAmount {
     final parsed = parsePaymentAmountVnd(bankMatchAmount);
@@ -2233,6 +2832,19 @@ class _PaymentRecord {
 
   factory _PaymentRecord.fromMap(Map<dynamic, dynamic> map) {
     final amount = map['amount']?.toString() ?? '';
+    final rawPods = map['podItems'];
+    final parsedPods = <_PodItem>[];
+    if (rawPods is List) {
+      for (final item in rawPods) {
+        if (item is Map) {
+          final pod = _PodItem.fromMap(item);
+          if (pod.orderCode.isNotEmpty || pod.hasImage) {
+            parsedPods.add(pod);
+          }
+        }
+      }
+    }
+    final rawOrderCount = (map['orderCount'] as num?)?.toInt() ?? 1;
     return _PaymentRecord(
       id: map['id']?.toString() ?? '',
       channel: map['channel']?.toString() ?? 'sms',
@@ -2249,6 +2861,9 @@ class _PaymentRecord {
       doneAt: (map['doneAt'] as num?)?.toInt() ?? 0,
       message: map['message']?.toString() ?? '',
       orderCode: map['orderCode']?.toString() ?? '',
+      orderCount: rawOrderCount < 1 ? 1 : rawOrderCount,
+      podItems: parsedPods,
+      transferMemo: map['transferMemo']?.toString().trim() ?? '',
       imagePath: map['imagePath']?.toString() ?? '',
       capturedAt: (map['capturedAt'] as num?)?.toInt() ?? 0,
       customerReplied: map['customerReplied'] == true,
@@ -2266,6 +2881,7 @@ class _PaymentRecord {
       bankMatchAccountMatched:
           map['bankMatchAccountMatched'] == true ||
           map['bankMatchAccountMatched'] == 1,
+      bankMatchAmountDiff: (map['bankMatchAmountDiff'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -2307,6 +2923,7 @@ class _PaymentRecordDetailsScreenState
       ValueNotifier<CallPlaybackState>(const CallPlaybackState.idle());
   List<CallRecordingItem> _matchingRecordings = const <CallRecordingItem>[];
   int? _lastImageCacheWidth;
+  int _activePodIndex = 0;
   late _PaymentRecord _record;
   late List<_PaymentRecord> _siblingPendingRecords;
 
@@ -2503,6 +3120,12 @@ class _PaymentRecordDetailsScreenState
         setState(() {
           _record = refreshedRecord;
           _siblingPendingRecords = siblings;
+          final podLen = refreshedRecord.imagePodItems.length;
+          if (podLen == 0) {
+            _activePodIndex = 0;
+          } else if (_activePodIndex >= podLen) {
+            _activePodIndex = podLen - 1;
+          }
         });
         if (phoneChanged) {
           unawaited(_loadMatchingRecordings());
@@ -2684,14 +3307,17 @@ class _PaymentRecordDetailsScreenState
     }
   }
 
-  Future<void> _recapturePod() async {
+  Future<void> _recapturePod({bool appendPod = false}) async {
     if (_isLaunchingRecapture) return;
     setState(() => _isLaunchingRecapture = true);
     try {
       _pendingRecaptureRefresh = true;
+      final args = appendPod
+          ? <String, dynamic>{'id': _record.id, 'appendPod': true}
+          : <String, dynamic>{'id': _record.id};
       final launched = await widget.channel.invokeMethod<bool>(
         'recapturePaymentOrder',
-        {'id': _record.id},
+        args,
       );
       if (launched == true) {
         await _refreshRecord();
@@ -3091,7 +3717,12 @@ class _PaymentRecordDetailsScreenState
   @override
   Widget build(BuildContext context) {
     final record = _record;
-    final hasImage = record.hasImage;
+    final imagePods = record.imagePodItems;
+    final hasImage = imagePods.isNotEmpty;
+    final safePodIndex = hasImage
+        ? _activePodIndex.clamp(0, imagePods.length - 1)
+        : 0;
+    final activePod = hasImage ? imagePods[safePodIndex] : null;
     final photoHeight = (MediaQuery.of(context).size.height * 0.5)
         .clamp(240.0, 480.0)
         .toDouble();
@@ -3108,7 +3739,9 @@ class _PaymentRecordDetailsScreenState
         title: Text(
           record.orderCode.isEmpty
               ? 'Chi tiết khoản chuyển'
-              : 'Đơn ${record.orderCode}',
+              : (record.effectiveOrderCount >= 2
+                  ? 'Đơn ${record.orderCode} (${record.effectiveOrderCount} đơn)'
+                  : 'Đơn ${record.orderCode}'),
         ),
       ),
       body: ListView(
@@ -3151,7 +3784,7 @@ class _PaymentRecordDetailsScreenState
                         FilledButton.icon(
                           onPressed: _isLaunchingRecapture
                               ? null
-                              : _recapturePod,
+                              : () => _recapturePod(),
                           icon: const Icon(Icons.camera_alt_outlined),
                           label: const Text('Quét bù mã & ảnh POD'),
                         ),
@@ -3168,9 +3801,9 @@ class _PaymentRecordDetailsScreenState
                           minScale: 0.8,
                           maxScale: 5,
                           child: Image.file(
-                            File(record.imagePath),
+                            File(activePod!.imagePath),
                             key: ValueKey(
-                              '${record.imagePath}_${record.capturedAt}',
+                              '${activePod.imagePath}_${activePod.capturedAt}',
                             ),
                             width: double.infinity,
                             height: photoHeight,
@@ -3188,21 +3821,127 @@ class _PaymentRecordDetailsScreenState
                           ),
                         ),
                       ),
+                      if (imagePods.length >= 2) ...[
+                        const Divider(height: 1),
+                        Padding(
+                          key: const ValueKey('payment_detail_pod_gallery_bar'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 6,
+                          ),
+                          child: Row(
+                            children: [
+                              IconButton(
+                                key: const ValueKey('payment_detail_pod_prev_btn'),
+                                visualDensity: VisualDensity.compact,
+                                tooltip: 'Ảnh POD trước',
+                                onPressed: safePodIndex > 0
+                                    ? () => setState(
+                                        () => _activePodIndex = safePodIndex - 1,
+                                      )
+                                    : null,
+                                icon: const Icon(Icons.chevron_left),
+                              ),
+                              Expanded(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      activePod.orderCode.isEmpty
+                                          ? 'Ảnh POD ${safePodIndex + 1}/${imagePods.length}'
+                                          : 'POD ${safePodIndex + 1}/${imagePods.length} · ${activePod.orderCode}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Wrap(
+                                      spacing: 4,
+                                      runSpacing: 4,
+                                      alignment: WrapAlignment.center,
+                                      children: [
+                                        for (var i = 0; i < imagePods.length; i++)
+                                          InkWell(
+                                            borderRadius: BorderRadius.circular(10),
+                                            onTap: () => setState(
+                                              () => _activePodIndex = i,
+                                            ),
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 7,
+                                                vertical: 2,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: i == safePodIndex
+                                                    ? Theme.of(context).colorScheme.primary
+                                                    : Colors.grey.shade200,
+                                                borderRadius: BorderRadius.circular(10),
+                                              ),
+                                              child: Text(
+                                                '#${i + 1}',
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.bold,
+                                                  color: i == safePodIndex
+                                                      ? Colors.white
+                                                      : Colors.grey.shade800,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                key: const ValueKey('payment_detail_pod_next_btn'),
+                                visualDensity: VisualDensity.compact,
+                                tooltip: 'Ảnh POD tiếp theo',
+                                onPressed: safePodIndex < imagePods.length - 1
+                                    ? () => setState(
+                                        () => _activePodIndex = safePodIndex + 1,
+                                      )
+                                    : null,
+                                icon: const Icon(Icons.chevron_right),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                       const Divider(height: 1),
                       Padding(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 12,
                           vertical: 8,
                         ),
-                        child: SizedBox(
-                          width: double.infinity,
-                          child: OutlinedButton.icon(
-                            onPressed: _isLaunchingRecapture
-                                ? null
-                                : _recapturePod,
-                            icon: const Icon(Icons.camera_alt_outlined),
-                            label: const Text('Chụp lại / Thay ảnh POD'),
-                          ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: _isLaunchingRecapture
+                                  ? null
+                                  : () => _recapturePod(),
+                              icon: const Icon(Icons.camera_alt_outlined),
+                              label: const Text('Chụp lại / Thay ảnh POD'),
+                            ),
+                            const SizedBox(height: 6),
+                            FilledButton.tonalIcon(
+                              key: const ValueKey('payment_detail_append_pod_btn'),
+                              onPressed: _isLaunchingRecapture
+                                  ? null
+                                  : () => _recapturePod(appendPod: true),
+                              icon: const Icon(Icons.add_a_photo_outlined, size: 18),
+                              label: Text(
+                                imagePods.length >= 2
+                                    ? '+ Chụp thêm POD (đang có ${imagePods.length} ảnh)'
+                                    : '+ Chụp thêm POD đơn khác',
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
@@ -3213,13 +3952,96 @@ class _PaymentRecordDetailsScreenState
               children: [
                 ListTile(
                   leading: const Icon(Icons.qr_code_2_outlined),
-                  title: const Text('Mã đơn'),
-                  subtitle: Text(
-                    record.orderCode.isEmpty
-                        ? 'Chưa quét mã đơn'
-                        : record.orderCode,
+                  title: Text(
+                    record.allOrderCodes.length >= 2
+                        ? 'Mã đơn (${record.allOrderCodes.length} đơn)'
+                        : 'Mã đơn',
                   ),
+                  subtitle: record.allOrderCodes.length >= 2
+                      ? Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final code in record.allOrderCodes)
+                                InkWell(
+                                  borderRadius: BorderRadius.circular(6),
+                                  onTap: () async {
+                                    await Clipboard.setData(
+                                      ClipboardData(text: code),
+                                    );
+                                    if (!context.mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text('Đã sao chép mã đơn $code.'),
+                                      ),
+                                    );
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.indigo.shade50,
+                                      borderRadius: BorderRadius.circular(6),
+                                      border: Border.all(
+                                        color: Colors.indigo.shade200,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          code,
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: Colors.indigo.shade900,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Icon(
+                                          Icons.copy_outlined,
+                                          size: 13,
+                                          color: Colors.indigo.shade700,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        )
+                      : Text(
+                          record.orderCode.isEmpty
+                              ? 'Chưa quét mã đơn'
+                              : record.orderCode,
+                        ),
                 ),
+                if (record.transferMemo.isNotEmpty)
+                  ListTile(
+                    key: const ValueKey('payment_detail_transfer_memo_tile'),
+                    leading: const Icon(Icons.description_outlined),
+                    title: const Text('Nội dung CK trong QR'),
+                    subtitle: Text(record.transferMemo),
+                    trailing: IconButton(
+                      tooltip: 'Sao chép nội dung chuyển khoản',
+                      icon: const Icon(Icons.copy_outlined, size: 18),
+                      onPressed: () async {
+                        await Clipboard.setData(
+                          ClipboardData(text: record.transferMemo),
+                        );
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Đã sao chép nội dung chuyển khoản.'),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
                 ListTile(
                   leading: const Icon(Icons.phone_outlined),
                   title: const Text('Số điện thoại'),
@@ -3439,9 +4261,13 @@ class _PaymentRecordDetailsScreenState
                 label: Text(
                   _isSavingImage
                       ? 'Đang tải ảnh...'
-                      : (record.isDone
-                          ? 'Tải lại ảnh về thư viện'
-                          : 'Tải ảnh POD về thư viện & Hoàn tất'),
+                      : (imagePods.length >= 2
+                          ? (record.isDone
+                              ? 'Tải lại cả ${imagePods.length} ảnh POD về thư viện'
+                              : 'Tải cả ${imagePods.length} ảnh POD & Hoàn tất')
+                          : (record.isDone
+                              ? 'Tải lại ảnh về thư viện'
+                              : 'Tải ảnh POD về thư viện & Hoàn tất')),
                 ),
               ),
           ],
@@ -3466,14 +4292,24 @@ class _BankSuggestionBanner extends StatelessWidget {
   final VoidCallback onDismiss;
   final bool busy;
 
-  Widget _buildFactorBadge(String label, {bool emphasized = false}) {
+  Widget _buildFactorBadge(
+    String label, {
+    bool emphasized = false,
+    Color? backgroundColor,
+    Color? borderColor,
+    Color? textColor,
+  }) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
-        color: emphasized ? Colors.teal.shade100 : Colors.green.shade100,
+        color:
+            backgroundColor ??
+            (emphasized ? Colors.teal.shade100 : Colors.green.shade100),
         borderRadius: BorderRadius.circular(6),
         border: Border.all(
-          color: emphasized ? Colors.teal.shade300 : Colors.green.shade300,
+          color:
+              borderColor ??
+              (emphasized ? Colors.teal.shade300 : Colors.green.shade300),
         ),
       ),
       child: Text(
@@ -3483,7 +4319,9 @@ class _BankSuggestionBanner extends StatelessWidget {
         style: TextStyle(
           fontSize: 10.5,
           fontWeight: FontWeight.w600,
-          color: emphasized ? Colors.teal.shade900 : Colors.green.shade900,
+          color:
+              textColor ??
+              (emphasized ? Colors.teal.shade900 : Colors.green.shade900),
         ),
       ),
     );
@@ -3497,19 +4335,50 @@ class _BankSuggestionBanner extends StatelessWidget {
     final amountLabel = record.formattedBankMatchAmount;
     final snippet = record.bankMatchSnippet.trim();
     final isNotification = record.isNotificationBankMatch;
-    final bannerTitle = isNotification
-        ? 'Thông báo $senderLabel: +$amountLabel khớp đơn'
-        : 'Gợi ý SMS $senderLabel: +$amountLabel khớp đơn';
     final reason = record.bankMatchReason.trim();
+    final amountDiff = record.effectiveBankMatchAmountDiff;
+    final hasAmountDiff =
+        amountDiff != 0 &&
+        (reason == 'memo_amount_diff' ||
+            reason == 'order_code_amount_diff' ||
+            reason == 'phone_amount_diff' ||
+            reason == 'manual_link');
+    final isOverpaid = hasAmountDiff && amountDiff > 0;
+    final isUnderpaid = hasAmountDiff && amountDiff < 0;
+
+    final sourcePrefix = isNotification ? 'Thông báo' : 'Gợi ý SMS';
+    final String bannerTitle;
+    if (isOverpaid) {
+      bannerTitle =
+          '$sourcePrefix $senderLabel: +$amountLabel (chuyển dư +${formatVndAmount(amountDiff)})';
+    } else if (isUnderpaid) {
+      bannerTitle =
+          '$sourcePrefix $senderLabel: +$amountLabel (chuyển thiếu ${formatVndAmount(amountDiff.abs())})';
+    } else {
+      bannerTitle = '$sourcePrefix $senderLabel: +$amountLabel khớp đơn';
+    }
+
+    final Color bgColor = isUnderpaid
+        ? Colors.red.shade50
+        : (isOverpaid ? Colors.orange.shade50 : Colors.green.shade50);
+    final Color borderColor = isUnderpaid
+        ? Colors.red.shade300
+        : (isOverpaid ? Colors.orange.shade300 : Colors.green.shade300);
+    final Color accentColor = isUnderpaid
+        ? Colors.red.shade800
+        : (isOverpaid ? Colors.orange.shade900 : Colors.green.shade800);
+    final Color titleColor = isUnderpaid
+        ? Colors.red.shade900
+        : (isOverpaid ? Colors.orange.shade900 : Colors.green.shade900);
 
     return Container(
       key: ValueKey('bank_suggestion_banner_${record.id}'),
       width: double.infinity,
       padding: EdgeInsets.all(compact ? 10 : 12),
       decoration: BoxDecoration(
-        color: Colors.green.shade50,
+        color: bgColor,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Colors.green.shade300),
+        border: Border.all(color: borderColor),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -3521,11 +4390,13 @@ class _BankSuggestionBanner extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(top: 1),
                 child: Icon(
-                  isNotification
-                      ? Icons.notifications_active_outlined
-                      : Icons.mark_email_read_outlined,
+                  isUnderpaid
+                      ? Icons.warning_amber_rounded
+                      : (isNotification
+                            ? Icons.notifications_active_outlined
+                            : Icons.mark_email_read_outlined),
                   size: 18,
-                  color: Colors.green.shade800,
+                  color: accentColor,
                 ),
               ),
               const SizedBox(width: 6),
@@ -3535,7 +4406,7 @@ class _BankSuggestionBanner extends StatelessWidget {
                   style: TextStyle(
                     fontSize: compact ? 12.5 : 13.5,
                     fontWeight: FontWeight.w700,
-                    color: Colors.green.shade900,
+                    color: titleColor,
                   ),
                 ),
               ),
@@ -3546,15 +4417,49 @@ class _BankSuggestionBanner extends StatelessWidget {
             spacing: 5,
             runSpacing: 4,
             children: [
-              _buildFactorBadge('✓ Số tiền'),
-              if (reason == 'amount_and_order_code')
+              if (isOverpaid)
+                _buildFactorBadge(
+                  '⚠️ Chuyển dư +${formatVndAmount(amountDiff)}',
+                  backgroundColor: Colors.orange.shade100,
+                  borderColor: Colors.orange.shade400,
+                  textColor: Colors.orange.shade900,
+                )
+              else if (isUnderpaid)
+                _buildFactorBadge(
+                  '⚠️ Chuyển thiếu -${formatVndAmount(amountDiff.abs())}',
+                  backgroundColor: Colors.red.shade100,
+                  borderColor: Colors.red.shade400,
+                  textColor: Colors.red.shade900,
+                )
+              else
+                _buildFactorBadge('✓ Số tiền'),
+              if (reason == 'memo_and_amount' || reason == 'memo_amount_diff')
+                _buildFactorBadge('✓ Nội dung CK', emphasized: true),
+              if (reason == 'amount_and_order_code' ||
+                  reason == 'order_code_amount_diff')
                 _buildFactorBadge('✓ Mã đơn / Nội dung', emphasized: true),
-              if (reason == 'amount_and_phone')
+              if (reason == 'amount_and_phone' ||
+                  reason == 'phone_amount_diff')
                 _buildFactorBadge('✓ SĐT trong nội dung', emphasized: true),
+              if (reason == 'manual_link')
+                _buildFactorBadge('🔗 Đã ghép trả 1 phần', emphasized: true),
               if (record.bankMatchAccountMatched)
                 _buildFactorBadge('✓ Khớp STK', emphasized: true),
             ],
           ),
+          if (isOverpaid || isUnderpaid) ...[
+            const SizedBox(height: 4),
+            Text(
+              isOverpaid
+                  ? 'Đơn ghi ${formatVndAmount(record.amountValue)} — khách chuyển dư ${formatVndAmount(amountDiff)}, kiểm tra trước khi xác nhận.'
+                  : 'Khách chuyển thiếu ${formatVndAmount(amountDiff.abs())} so với đơn ${formatVndAmount(record.amountValue)} — kiểm tra kỹ trước khi xác nhận!',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: titleColor,
+              ),
+            ),
+          ],
           if (record.bankMatchAmbiguous) ...[
             const SizedBox(height: 4),
             Row(
@@ -3963,6 +4868,332 @@ class _BankSmsMatchSettingsSheetState
                   ),
                 ),
               ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _UnmatchedBankCredit {
+  const _UnmatchedBankCredit({
+    required this.id,
+    required this.source,
+    required this.bankName,
+    required this.amountVnd,
+    required this.formattedAmount,
+    required this.snippet,
+    required this.accountMatched,
+    required this.receivedAt,
+    this.suggestedKind = '',
+    this.suggestedRecordIds = const <String>[],
+    this.suggestedLabel = '',
+    this.suggestedDiffVnd = 0,
+  });
+
+  final String id;
+  final String source;
+  final String bankName;
+  final int amountVnd;
+  final String formattedAmount;
+  final String snippet;
+  final bool accountMatched;
+  final int receivedAt;
+  final String suggestedKind;
+  final List<String> suggestedRecordIds;
+  final String suggestedLabel;
+  final int suggestedDiffVnd;
+
+  factory _UnmatchedBankCredit.fromMap(Map<dynamic, dynamic> map) {
+    final rawIds = map['suggestedRecordIds'];
+    final ids = <String>[];
+    if (rawIds is List) {
+      for (final item in rawIds) {
+        final s = item?.toString().trim() ?? '';
+        if (s.isNotEmpty) ids.add(s);
+      }
+    }
+    return _UnmatchedBankCredit(
+      id: map['id']?.toString().trim() ?? '',
+      source: map['source']?.toString().trim() ?? 'notification',
+      bankName: map['bankName']?.toString().trim() ?? '',
+      amountVnd: (map['amountVnd'] as num?)?.toInt() ?? 0,
+      formattedAmount: map['formattedAmount']?.toString().trim() ?? '',
+      snippet: map['snippet']?.toString().trim() ?? '',
+      accountMatched: map['accountMatched'] == true,
+      receivedAt: (map['receivedAt'] as num?)?.toInt() ?? 0,
+      suggestedKind: map['suggestedKind']?.toString().trim() ?? '',
+      suggestedRecordIds: ids,
+      suggestedLabel: map['suggestedLabel']?.toString().trim() ?? '',
+      suggestedDiffVnd: (map['suggestedDiffVnd'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class _LinkUnmatchedCreditSheet extends StatefulWidget {
+  const _LinkUnmatchedCreditSheet({
+    required this.credit,
+    required this.pendingRecords,
+    required this.onConfirm,
+  });
+
+  final _UnmatchedBankCredit credit;
+  final List<_PaymentRecord> pendingRecords;
+  final Future<bool> Function(List<String> recordIds, bool markReceived)
+  onConfirm;
+
+  @override
+  State<_LinkUnmatchedCreditSheet> createState() =>
+      _LinkUnmatchedCreditSheetState();
+}
+
+class _LinkUnmatchedCreditSheetState extends State<_LinkUnmatchedCreditSheet> {
+  late final Set<String> _selectedIds;
+  late bool _markReceived;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final validIds = widget.pendingRecords.map((r) => r.id).toSet();
+    _selectedIds = widget.credit.suggestedRecordIds
+        .where(validIds.contains)
+        .toSet();
+    _markReceived = _defaultMarkReceivedForSelection();
+  }
+
+  bool _defaultMarkReceivedForSelection() {
+    if (_selectedIds.length == 1) {
+      final selected = widget.pendingRecords.firstWhere(
+        (r) => r.id == _selectedIds.first,
+        orElse: () => widget.pendingRecords.first,
+      );
+      if (selected.amountValue > 0 &&
+          widget.credit.amountVnd + 20000 < selected.amountValue) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  int get _selectedTotalVnd {
+    var sum = 0;
+    for (final rec in widget.pendingRecords) {
+      if (_selectedIds.contains(rec.id)) {
+        sum += rec.amountValue;
+      }
+    }
+    return sum;
+  }
+
+  Future<void> _submit() async {
+    if (_saving || _selectedIds.isEmpty) return;
+    setState(() => _saving = true);
+    try {
+      final ok = await widget.onConfirm(
+        _selectedIds.toList(),
+        _markReceived,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop(ok);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text('Không ghép được đơn: $error')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final selectedTotal = _selectedTotalVnd;
+    final diff = widget.credit.amountVnd - selectedTotal;
+    final String diffSummary;
+    final Color diffColor;
+    if (_selectedIds.isEmpty) {
+      diffSummary = 'Chọn 1 hoặc nhiều đơn đang chờ để ghép';
+      diffColor = Colors.grey.shade700;
+    } else if (diff == 0) {
+      diffSummary =
+          'Đã chọn ${_selectedIds.length} đơn · Tổng đúng ${formatVndAmount(selectedTotal)} ✓';
+      diffColor = Colors.green.shade800;
+    } else if (diff > 0) {
+      diffSummary =
+          'Đã chọn ${_selectedIds.length} đơn (${formatVndAmount(selectedTotal)}) · Dư +${formatVndAmount(diff)}';
+      diffColor = Colors.orange.shade900;
+    } else {
+      diffSummary =
+          'Đã chọn ${_selectedIds.length} đơn (${formatVndAmount(selectedTotal)}) · Thiếu -${formatVndAmount(diff.abs())}';
+      diffColor = Colors.red.shade800;
+    }
+
+    return SafeArea(
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.85,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 8, 6),
+              child: Row(
+                children: [
+                  Icon(Icons.link, color: Colors.deepOrange.shade700),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Ghép +${formatVndAmount(widget.credit.amountVnd)} (${widget.credit.bankName})',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => Navigator.of(context).pop(false),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+            ),
+            if (widget.credit.snippet.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.orange.shade200),
+                  ),
+                  child: Text(
+                    widget.credit.snippet,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: Colors.brown.shade900,
+                    ),
+                  ),
+                ),
+              ),
+            const Divider(height: 1),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: widget.pendingRecords.length,
+                itemBuilder: (context, index) {
+                  final rec = widget.pendingRecords[index];
+                  final checked = _selectedIds.contains(rec.id);
+                  final title = rec.orderCode.isNotEmpty
+                      ? '${rec.orderCode} · ${rec.phone}'
+                      : rec.phone;
+                  return CheckboxListTile(
+                    key: ValueKey('link_credit_order_${rec.id}'),
+                    dense: true,
+                    value: checked,
+                    onChanged: (value) {
+                      setState(() {
+                        if (value == true) {
+                          _selectedIds.add(rec.id);
+                        } else {
+                          _selectedIds.remove(rec.id);
+                        }
+                        _markReceived = _defaultMarkReceivedForSelection();
+                      });
+                    },
+                    title: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    subtitle: Text(
+                      '${rec.channel == 'zalo' ? 'Zalo' : 'SMS'} · ${formatVndAmount(rec.amountValue)}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  );
+                },
+              ),
+            ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    diffSummary,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: diffColor,
+                    ),
+                  ),
+                  SwitchListTile(
+                    key: const ValueKey('link_credit_mark_received_switch'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    value: _markReceived,
+                    onChanged: (value) => setState(() => _markReceived = value),
+                    title: const Text(
+                      'Đánh dấu Đã nhận ngay',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    subtitle: Text(
+                      _markReceived
+                          ? 'Chuyển các đơn đã chọn sang tab Đã nhận.'
+                          : 'Giữ đơn ở Chờ chuyển & gắn ghi chú trả 1 phần.',
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: _saving
+                              ? null
+                              : () => Navigator.of(context).pop(false),
+                          child: const Text('Hủy'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton(
+                          key: const ValueKey('link_credit_confirm_button'),
+                          onPressed: (_saving || _selectedIds.isEmpty)
+                              ? null
+                              : _submit,
+                          child: Text(
+                            _saving
+                                ? 'Đang ghép...'
+                                : (_markReceived
+                                      ? 'Ghép & Đã nhận'
+                                      : 'Gắn trả 1 phần'),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              ),
+            ),
           ],
         ),
       ),

@@ -2,10 +2,12 @@ package com.example.call_log_manager;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.PendingIntent;
 import android.app.role.RoleManager;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
@@ -19,6 +21,7 @@ import android.os.Bundle;
 import android.provider.CallLog;
 import android.provider.Settings;
 import android.provider.Telephony;
+import android.telephony.SmsManager;
 import android.util.Base64;
 import android.util.Log;
 
@@ -38,6 +41,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -363,6 +367,21 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
             case "saveBankNotifMatchConfig":
                 saveBankNotifMatchConfig(call, result);
                 break;
+            case "getUnmatchedBankCredits":
+                getUnmatchedBankCredits(result);
+                break;
+            case "linkUnmatchedBankCredit":
+                linkUnmatchedBankCredit(call, result);
+                break;
+            case "dismissUnmatchedBankCredit":
+                dismissUnmatchedBankCredit(call, result);
+                break;
+            case "clearUnmatchedBankCredits":
+                clearUnmatchedBankCredits(result);
+                break;
+            case "retryFailedSmsSession":
+                retryFailedSmsSession(call, result);
+                break;
             case "getFloatingOpacity":
                 getFloatingOpacity(result);
                 break;
@@ -544,12 +563,29 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                 break;
             case "saveAppSettings": {
                 Map<String, Object> settings = call.argument("settings");
-                result.success(AppSettingsStore.saveFromMap(context, settings));
+                Map<String, Object> saved = AppSettingsStore.saveFromMap(context, settings);
+                FloatingWindowService.refreshOverlayConfigIfVisible();
+                result.success(saved);
                 break;
             }
-            case "resetAppSettings":
-                result.success(AppSettingsStore.resetDefaults(context));
+            case "resetAppSettings": {
+                Map<String, Object> reset = AppSettingsStore.resetDefaults(context);
+                FloatingWindowService.refreshOverlayConfigIfVisible();
+                result.success(reset);
                 break;
+            }
+            case "consumePendingPopupShortcut": {
+                SharedPreferences shortcutPrefs = context.getSharedPreferences(
+                    MainActivity.PREFS_POPUP_SHORTCUT,
+                    Context.MODE_PRIVATE
+                );
+                String pending = shortcutPrefs.getString(MainActivity.KEY_PENDING_POPUP_SHORTCUT, "");
+                if (pending != null && !pending.isEmpty()) {
+                    shortcutPrefs.edit().remove(MainActivity.KEY_PENDING_POPUP_SHORTCUT).apply();
+                }
+                result.success(pending == null ? "" : pending);
+                break;
+            }
             case "previewScanTone":
                 previewScanTone(call, result);
                 break;
@@ -1342,6 +1378,7 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
         String accountName = call.argument("accountName");
         Boolean verified = call.argument("verified");
         Boolean useOfflineDynamicVietQr = call.argument("useOfflineDynamicVietQr");
+        Boolean prefillQrAmount = call.argument("prefillQrAmount");
         boolean saved = PaymentQrShareManager.saveSettings(
             context,
             bankName,
@@ -1350,7 +1387,8 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
             accountNumber,
             accountName,
             Boolean.TRUE.equals(verified),
-            useOfflineDynamicVietQr == null ? true : useOfflineDynamicVietQr
+            useOfflineDynamicVietQr == null ? true : useOfflineDynamicVietQr,
+            prefillQrAmount == null ? true : prefillQrAmount
         );
         if (saved) result.success(true);
         else result.error("INVALID_PAYMENT_ACCOUNT", "Thông tin ngân hàng hoặc tài khoản chưa hợp lệ", null);
@@ -1366,9 +1404,15 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
         final String argBankBin = call.argument("bankBin");
         final String argAccountNumber = call.argument("accountNumber");
         final String argAccountName = call.argument("accountName");
+        final String argTransferMemo = call.argument("transferMemo");
         final String argOrderCode = call.argument("orderCode");
+        final Boolean argPrefillQrAmount = call.argument("prefillQrAmount");
         final Object rawAmount = call.argument("amountVnd");
-        final long amountVnd = parseOptionalLong(rawAmount);
+        final long parsedAmount = parseOptionalLong(rawAmount);
+        final long effectiveAmountVnd = Boolean.FALSE.equals(argPrefillQrAmount) ? 0L : parsedAmount;
+        final String effectiveMemo = !isBlank(argTransferMemo)
+            ? argTransferMemo.trim()
+            : (argOrderCode == null ? "" : argOrderCode.trim());
 
         backgroundExecutor.execute(() -> {
             try {
@@ -1384,19 +1428,21 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                     accountNumber,
                     accountName,
                     saved.verified,
-                    true
+                    true,
+                    !Boolean.FALSE.equals(argPrefillQrAmount)
                 );
                 PaymentQrShareManager.OfflineQrPreviewResult preview =
                     PaymentQrShareManager.renderOfflineVietQrPreviewBytes(
                         effective,
-                        amountVnd,
-                        argOrderCode == null ? "" : argOrderCode
+                        effectiveAmountVnd,
+                        effectiveMemo
                     );
-                Map<String, Object> response = new HashMap<>(4);
+                Map<String, Object> response = new HashMap<>(6);
                 response.put("pngBase64", Base64.encodeToString(preview.pngBytes, Base64.NO_WRAP));
                 response.put("payload", preview.payload);
                 response.put("isDynamic", preview.isDynamic);
-                response.put("amountVnd", amountVnd);
+                response.put("amountVnd", effectiveAmountVnd);
+                response.put("memo", VietQrEmvGenerator.sanitizeMemo(effectiveMemo));
                 mainHandler.post(() -> result.success(response));
             } catch (Exception error) {
                 Log.w("CallLogManager", "Failed to generate offline VietQR preview", error);
@@ -1756,14 +1802,35 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                     mainHandler.post(() -> result.error("RECORD_NOT_FOUND", "Không tìm thấy khoản chuyển khoản", null));
                     return;
                 }
-                final String sourcePath = record.optString("imagePath", "");
-                if (sourcePath.isEmpty()) {
+                List<PaymentTrackingStore.PodItem> pods = PaymentTrackingStore.getPodItemsList(record);
+                List<PaymentTrackingStore.PodItem> exportablePods = new ArrayList<>();
+                for (PaymentTrackingStore.PodItem pod : pods) {
+                    if (!pod.imagePath.isEmpty() && new File(pod.imagePath).isFile()) {
+                        exportablePods.add(pod);
+                    }
+                }
+                if (exportablePods.isEmpty()) {
+                    String fallbackPath = record.optString("imagePath", "");
+                    String fallbackCode = record.optString("orderCode", "");
+                    if (!fallbackPath.isEmpty() && new File(fallbackPath).isFile()) {
+                        exportablePods.add(new PaymentTrackingStore.PodItem(fallbackCode, fallbackPath, 0L));
+                    }
+                }
+                if (exportablePods.isEmpty()) {
                     mainHandler.post(() -> result.error("IMAGE_NOT_FOUND", "Khoản này chưa có ảnh", null));
                     return;
                 }
-                final String finalOrderCode = record.optString("orderCode", "");
-                Uri outputUri = PaymentReceiptImageExporter.save(appContext, sourcePath, finalOrderCode);
-                final String uriText = outputUri.toString();
+                String firstUriText = "";
+                for (PaymentTrackingStore.PodItem pod : exportablePods) {
+                    String label = !pod.orderCode.isEmpty()
+                        ? pod.orderCode
+                        : record.optString("orderCode", "");
+                    Uri outputUri = PaymentReceiptImageExporter.save(appContext, pod.imagePath, label);
+                    if (firstUriText.isEmpty() && outputUri != null) {
+                        firstUriText = outputUri.toString();
+                    }
+                }
+                final String uriText = firstUriText;
 
                 if ("received".equals(record.optString("status"))) {
                     PaymentTrackingStore.setStatus(appContext, id, "done");
@@ -1856,17 +1923,35 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                         missingCount++;
                         continue;
                     }
-                    String imagePath = record.optString("imagePath", "").trim();
-                    if (imagePath.isEmpty() || !new File(imagePath).isFile()) {
+                    List<PaymentTrackingStore.PodItem> validPods = new ArrayList<>();
+                    for (PaymentTrackingStore.PodItem pod : PaymentTrackingStore.getPodItemsList(record)) {
+                        if (!pod.imagePath.isEmpty() && new File(pod.imagePath).isFile()) {
+                            validPods.add(pod);
+                        }
+                    }
+                    if (validPods.isEmpty()) {
+                        String fallbackPath = record.optString("imagePath", "").trim();
+                        if (!fallbackPath.isEmpty() && new File(fallbackPath).isFile()) {
+                            validPods.add(new PaymentTrackingStore.PodItem(
+                                record.optString("orderCode", "").trim(),
+                                fallbackPath,
+                                0L
+                            ));
+                        }
+                    }
+                    if (validPods.isEmpty()) {
                         missingCount++;
                         continue;
                     }
-                    String displayLabel = record.optString("orderCode", "").trim();
-                    if (displayLabel.isEmpty()) {
-                        displayLabel = record.optString("phone", "").trim();
+                    String fallbackLabel = record.optString("orderCode", "").trim();
+                    if (fallbackLabel.isEmpty()) {
+                        fallbackLabel = record.optString("phone", "").trim();
                     }
                     try {
-                        PaymentReceiptImageExporter.save(appContext, imagePath, displayLabel);
+                        for (PaymentTrackingStore.PodItem pod : validPods) {
+                            String label = !pod.orderCode.isEmpty() ? pod.orderCode : fallbackLabel;
+                            PaymentReceiptImageExporter.save(appContext, pod.imagePath, label);
+                        }
                         exportedIds.add(id);
                     } catch (Exception exportError) {
                         Log.w("CallLogManagerPlugin", "Batch POD export failed for record " + id, exportError);
@@ -1899,6 +1984,8 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
     private void recapturePaymentOrder(MethodCall call, Result result) {
         final String rawId = call.argument("id");
         final String id = rawId == null ? "" : rawId.trim();
+        final Boolean appendPodArg = call.argument("appendPod");
+        final boolean appendPod = Boolean.TRUE.equals(appendPodArg);
         if (id.isEmpty()) {
             result.error("INVALID_ARGUMENT", "Thiếu mã khoản cần chụp lại POD", null);
             return;
@@ -1923,7 +2010,8 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                         Context launcher = activity != null ? activity : appContext;
                         Intent intent = new Intent(launcher, OrderScanCaptureActivity.class);
                         intent.putExtra(OrderScanCaptureActivity.EXTRA_SESSION_ID, id);
-                        intent.putExtra(OrderScanCaptureActivity.EXTRA_RECAPTURE_ONLY, true);
+                        intent.putExtra(OrderScanCaptureActivity.EXTRA_RECAPTURE_ONLY, !appendPod);
+                        intent.putExtra(OrderScanCaptureActivity.EXTRA_APPEND_POD, appendPod);
                         intent.putExtra(OrderScanCaptureActivity.EXTRA_PHONE, phone);
                         intent.putExtra(OrderScanCaptureActivity.EXTRA_AMOUNT, amount);
                         intent.putExtra(OrderScanCaptureActivity.EXTRA_MESSAGE, message);
@@ -2136,6 +2224,15 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                 }
             }
         }
+        final Object rawExtraAccounts = call.argument("extraAccounts");
+        final List<String> extraAccounts = new ArrayList<>();
+        if (rawExtraAccounts instanceof List<?>) {
+            for (Object item : (List<?>) rawExtraAccounts) {
+                if (item != null) {
+                    extraAccounts.add(item.toString());
+                }
+            }
+        }
         final Context appContext = context;
         if (appContext == null) {
             result.success(false);
@@ -2146,11 +2243,206 @@ public class CallLogManagerPlugin implements FlutterPlugin, MethodCallHandler, A
                 boolean saved = PaymentTrackingStore.saveBankNotifMatchConfig(
                     appContext,
                     enabled,
-                    rawPackages instanceof List<?> ? packages : null
+                    rawPackages instanceof List<?> ? packages : null,
+                    rawExtraAccounts instanceof List<?> ? extraAccounts : null
                 );
                 mainHandler.post(() -> result.success(saved));
             } catch (Exception e) {
                 mainHandler.post(() -> result.error("SAVE_BANK_NOTIF_CONFIG_FAILED", e.getMessage(), null));
+            }
+        });
+    }
+
+    private void getUnmatchedBankCredits(Result result) {
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(new ArrayList<Map<String, Object>>());
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                JSONArray array = PaymentTrackingStore.getOpenUnmatchedCredits(appContext);
+                List<Map<String, Object>> items = new ArrayList<>(array.length());
+                for (int i = 0; i < array.length(); i++) {
+                    JSONObject obj = array.optJSONObject(i);
+                    if (obj == null) continue;
+                    Map<String, Object> map = new HashMap<>();
+                    map.put("id", obj.optString("id", ""));
+                    map.put("source", obj.optString("source", "notification"));
+                    map.put("bankName", obj.optString("bankName", ""));
+                    map.put("amountVnd", obj.optLong("amountVnd", 0L));
+                    map.put("formattedAmount", obj.optString("formattedAmount", ""));
+                    map.put("snippet", obj.optString("snippet", ""));
+                    map.put("accountMatched", obj.optBoolean("accountMatched", false));
+                    map.put("receivedAt", obj.optLong("receivedAt", 0L));
+                    map.put("status", obj.optString("status", "open"));
+                    if (obj.has("suggestedKind")) {
+                        map.put("suggestedKind", obj.optString("suggestedKind", ""));
+                    }
+                    if (obj.has("suggestedLabel")) {
+                        map.put("suggestedLabel", obj.optString("suggestedLabel", ""));
+                    }
+                    if (obj.has("suggestedDiffVnd")) {
+                        map.put("suggestedDiffVnd", obj.optLong("suggestedDiffVnd", 0L));
+                    }
+                    JSONArray idsJson = obj.optJSONArray("suggestedRecordIds");
+                    if (idsJson != null) {
+                        List<String> ids = new ArrayList<>(idsJson.length());
+                        for (int j = 0; j < idsJson.length(); j++) {
+                            String rid = idsJson.optString(j, "").trim();
+                            if (!rid.isEmpty()) ids.add(rid);
+                        }
+                        map.put("suggestedRecordIds", ids);
+                    }
+                    items.add(map);
+                }
+                mainHandler.post(() -> result.success(items));
+            } catch (Exception e) {
+                mainHandler.post(() -> result.error("GET_UNMATCHED_CREDITS_FAILED", e.getMessage(), null));
+            }
+        });
+    }
+
+    private void linkUnmatchedBankCredit(MethodCall call, Result result) {
+        final String creditId = call.argument("creditId");
+        final Object rawRecordIds = call.argument("recordIds");
+        final Boolean markReceivedArg = call.argument("markReceived");
+        final boolean markReceived = markReceivedArg == null || Boolean.TRUE.equals(markReceivedArg);
+        final List<String> recordIds = new ArrayList<>();
+        if (rawRecordIds instanceof List<?>) {
+            for (Object item : (List<?>) rawRecordIds) {
+                if (item != null && !item.toString().trim().isEmpty()) {
+                    recordIds.add(item.toString().trim());
+                }
+            }
+        }
+        final Context appContext = context;
+        if (appContext == null || creditId == null || creditId.trim().isEmpty() || recordIds.isEmpty()) {
+            result.success(false);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                boolean linked = PaymentTrackingStore.linkUnmatchedCreditToRecords(
+                    appContext,
+                    creditId.trim(),
+                    recordIds,
+                    markReceived
+                );
+                mainHandler.post(() -> result.success(linked));
+            } catch (Exception e) {
+                mainHandler.post(() -> result.error("LINK_UNMATCHED_CREDIT_FAILED", e.getMessage(), null));
+            }
+        });
+    }
+
+    private void dismissUnmatchedBankCredit(MethodCall call, Result result) {
+        final String creditId = call.argument("creditId");
+        final Context appContext = context;
+        if (appContext == null || creditId == null || creditId.trim().isEmpty()) {
+            result.success(false);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                boolean dismissed = PaymentTrackingStore.dismissUnmatchedCredit(appContext, creditId.trim());
+                mainHandler.post(() -> result.success(dismissed));
+            } catch (Exception e) {
+                mainHandler.post(() -> result.error("DISMISS_UNMATCHED_CREDIT_FAILED", e.getMessage(), null));
+            }
+        });
+    }
+
+    private void clearUnmatchedBankCredits(Result result) {
+        final Context appContext = context;
+        if (appContext == null) {
+            result.success(0);
+            return;
+        }
+        backgroundExecutor.execute(() -> {
+            try {
+                int removed = PaymentTrackingStore.clearOpenUnmatchedCredits(appContext);
+                mainHandler.post(() -> result.success(removed));
+            } catch (Exception e) {
+                mainHandler.post(() -> result.error("CLEAR_UNMATCHED_CREDITS_FAILED", e.getMessage(), null));
+            }
+        });
+    }
+
+    private void retryFailedSmsSession(MethodCall call, Result result) {
+        final String id = call.argument("id");
+        final Context appContext = context;
+        if (appContext == null || id == null || id.trim().isEmpty()) {
+            result.error("INVALID_ARGUMENT", "Thiếu mã khoản cần gửi lại SMS.", null);
+            return;
+        }
+        if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.SEND_SMS)
+            != PackageManager.PERMISSION_GRANTED) {
+            result.error("SMS_PERMISSION_DENIED", "Chưa cấp quyền gửi SMS.", null);
+            return;
+        }
+        final String cleanId = id.trim();
+        backgroundExecutor.execute(() -> {
+            try {
+                JSONObject record = PaymentTrackingStore.findRecord(appContext, cleanId);
+                if (record == null) {
+                    mainHandler.post(() -> result.error("NOT_FOUND", "Không tìm thấy khoản cần gửi lại.", null));
+                    return;
+                }
+                if (!"sms".equals(record.optString("channel", ""))) {
+                    mainHandler.post(() -> result.error("INVALID_CHANNEL", "Khoản này không phải kênh SMS.", null));
+                    return;
+                }
+                String phone = record.optString("phone", "").trim();
+                String message = record.optString("message", "").trim();
+                if (phone.isEmpty() || message.isEmpty()) {
+                    mainHandler.post(() -> result.error("INVALID_DATA", "Thiếu SĐT hoặc nội dung SMS.", null));
+                    return;
+                }
+                if (!PaymentTrackingStore.prepareRetrySmsSession(appContext, cleanId)) {
+                    mainHandler.post(() -> result.success(false));
+                    return;
+                }
+
+                SmsManager smsManager = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                    ? appContext.getSystemService(SmsManager.class)
+                    : SmsManager.getDefault();
+                if (smsManager == null) {
+                    PaymentTrackingStore.setSmsStatus(appContext, cleanId, false);
+                    PaymentTrackingEventBus.notifyRecordsChanged();
+                    FloatingWindowService.refreshPaymentQueueIfVisible();
+                    mainHandler.post(() -> result.error("SMS_MANAGER_UNAVAILABLE", "Không truy cập được SmsManager.", null));
+                    return;
+                }
+
+                String requestId = UUID.randomUUID().toString();
+                Intent sentIntent = new Intent(appContext, SmsSentResultReceiver.class);
+                sentIntent.setAction(appContext.getPackageName() + ".SMS_SENT." + requestId);
+                sentIntent.putExtra("sessionId", cleanId);
+                PendingIntent sentPendingIntent = PendingIntent.getBroadcast(
+                    appContext,
+                    requestId.hashCode(),
+                    sentIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                );
+
+                ArrayList<String> parts = smsManager.divideMessage(message);
+                if (parts != null && parts.size() > 1) {
+                    ArrayList<PendingIntent> sentIntents = new ArrayList<>(parts.size());
+                    sentIntents.add(sentPendingIntent);
+                    for (int i = 1; i < parts.size(); i++) {
+                        sentIntents.add(null);
+                    }
+                    smsManager.sendMultipartTextMessage(phone, null, parts, sentIntents, null);
+                } else {
+                    smsManager.sendTextMessage(phone, null, message, sentPendingIntent, null);
+                }
+                mainHandler.post(() -> result.success(true));
+            } catch (Exception e) {
+                PaymentTrackingStore.setSmsStatus(appContext, cleanId, false);
+                PaymentTrackingEventBus.notifyRecordsChanged();
+                FloatingWindowService.refreshPaymentQueueIfVisible();
+                mainHandler.post(() -> result.error("RETRY_SMS_FAILED", e.getMessage(), null));
             }
         });
     }

@@ -84,6 +84,7 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
   bool _isSyncingLicense = false;
   int _lastLicenseSyncAttemptAt = 0;
   bool _checkingSharedBill = false;
+  bool _checkingPopupShortcut = false;
 
   String _lastSyncKey(String deviceId) => 'sms_license_last_sync_$deviceId';
   String _pendingOrderKey(String deviceId) =>
@@ -106,6 +107,7 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
       _refreshCallRecordingState();
       _checkForAppUpdate();
       unawaited(_checkPendingSharedBill());
+      unawaited(_checkPendingPopupShortcut());
     });
   }
 
@@ -129,6 +131,107 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
       } catch (_) {}
     } else if (call.method == 'sharedBillImageReady') {
       unawaited(_checkPendingSharedBill());
+    } else if (call.method == 'popupShortcut') {
+      final raw = call.arguments?.toString().trim() ?? '';
+      if (raw.isNotEmpty) {
+        // Clear pending flag in native prefs too so resume does not re-fire.
+        unawaited(_consumeAndDispatchPopupShortcut(directTarget: raw));
+      } else {
+        unawaited(_checkPendingPopupShortcut());
+      }
+    }
+  }
+
+  Future<void> _checkPendingPopupShortcut() async {
+    await _consumeAndDispatchPopupShortcut();
+  }
+
+  Future<void> _consumeAndDispatchPopupShortcut({String? directTarget}) async {
+    if (_checkingPopupShortcut || !mounted) return;
+    _checkingPopupShortcut = true;
+    try {
+      String target = directTarget?.trim() ?? '';
+      try {
+        final pending = await _mainChannel.invokeMethod<String>(
+          'consumePendingPopupShortcut',
+        );
+        if (target.isEmpty && pending != null && pending.trim().isNotEmpty) {
+          target = pending.trim();
+        }
+      } on MissingPluginException {
+        // Ignore in widget tests where shortcut channel is unmocked.
+      }
+      if (!mounted || target.isEmpty) return;
+
+      switch (target) {
+        case 'barcode_scanner':
+          await Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => const BarcodeScannerScreen(),
+            ),
+          );
+          break;
+        case 'bill_verify':
+          await _verifyBillFromPopupShortcut();
+          break;
+        case 'shift_summary':
+          await _openShiftSummaryScreen();
+          break;
+        case 'call_recordings':
+          await _openCallRecordingsScreen();
+          break;
+        case 'payment_reconciliation':
+          Navigator.of(context).popUntil((route) => route.isFirst);
+          if (mounted) {
+            setState(() {
+              _visitedTabs.add(2);
+            });
+            _tabController.animateTo(2);
+          }
+          break;
+      }
+    } catch (_) {
+      // Ignore unexpected navigation failures cleanly.
+    } finally {
+      _checkingPopupShortcut = false;
+    }
+  }
+
+  Future<void> _verifyBillFromPopupShortcut() async {
+    try {
+      final raw = await _mainChannel.invokeMapMethod<dynamic, dynamic>(
+        'pickAndVerifyBillImage',
+      );
+      if (!mounted || raw == null) return;
+      final confirmed = await showBillVerifySheet(
+        context,
+        result: BillVerificationResult.fromMap(raw),
+        channel: _mainChannel,
+      );
+      if (confirmed == true && mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: const Text(
+                '✅ Đã khớp ảnh bill chuyển khoản & chuyển đơn sang Đã nhận!',
+              ),
+              backgroundColor: Colors.green.shade700,
+            ),
+          );
+      }
+    } on MissingPluginException {
+      // Ignore in widget test environments.
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('Không kiểm tra được ảnh bill: $error'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
     }
   }
 
@@ -188,6 +291,7 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen>
       _refreshCallRecordingState();
       _appUpdateService.resumePendingInstallation(context);
       unawaited(_checkPendingSharedBill());
+      unawaited(_checkPendingPopupShortcut());
       if (_smsConfigLoadStarted) {
         unawaited(_loadSmsRoutePresets());
         unawaited(_syncLicenseFromServer());

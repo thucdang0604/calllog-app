@@ -36,6 +36,7 @@ final class PaymentQrShareManager {
     private static final String TAG = "PaymentQrShareManager";
     private static final String PREFS = "payment_account";
     private static final String KEY_USE_OFFLINE_DYNAMIC_VIETQR = "use_offline_dynamic_vietqr";
+    private static final String KEY_PREFILL_QR_AMOUNT = "prefill_qr_amount";
     private static final ConcurrentHashMap<String, CountDownLatch> QR_PREPARATIONS = new ConcurrentHashMap<>();
     private static final String ZALO_PACKAGE = "com.zing.zalo";
     private static final long MAX_QR_IMAGE_BYTES = 5L * 1024 * 1024;
@@ -49,6 +50,7 @@ final class PaymentQrShareManager {
         final String accountName;
         final boolean verified;
         final boolean useOfflineDynamicVietQr;
+        final boolean prefillQrAmount;
 
         BankConfig(
             String bankName,
@@ -59,6 +61,28 @@ final class PaymentQrShareManager {
             boolean verified,
             boolean useOfflineDynamicVietQr
         ) {
+            this(
+                bankName,
+                bankBin,
+                bankId,
+                accountNumber,
+                accountName,
+                verified,
+                useOfflineDynamicVietQr,
+                true
+            );
+        }
+
+        BankConfig(
+            String bankName,
+            String bankBin,
+            String bankId,
+            String accountNumber,
+            String accountName,
+            boolean verified,
+            boolean useOfflineDynamicVietQr,
+            boolean prefillQrAmount
+        ) {
             this.bankName = bankName == null ? "" : bankName.trim();
             this.bankBin = VietQrEmvGenerator.sanitizeBankBin(bankBin);
             this.bankId = bankId == null ? "" : bankId.trim();
@@ -66,6 +90,7 @@ final class PaymentQrShareManager {
             this.accountName = accountName == null ? "" : accountName.trim();
             this.verified = verified;
             this.useOfflineDynamicVietQr = useOfflineDynamicVietQr;
+            this.prefillQrAmount = prefillQrAmount;
         }
 
         boolean canGenerateOfflineVietQr() {
@@ -105,6 +130,7 @@ final class PaymentQrShareManager {
         String accountName = prefs.getString("account_name", "");
         boolean verified = prefs.getBoolean("verified", false);
         boolean useOfflineDynamicVietQr = prefs.getBoolean(KEY_USE_OFFLINE_DYNAMIC_VIETQR, true);
+        boolean prefillQrAmount = prefs.getBoolean(KEY_PREFILL_QR_AMOUNT, true);
 
         Map<String, Object> settings = new HashMap<>();
         settings.put("bankName", bankName);
@@ -114,11 +140,14 @@ final class PaymentQrShareManager {
         settings.put("accountName", accountName);
         settings.put("verified", verified);
         settings.put("useOfflineDynamicVietQr", useOfflineDynamicVietQr);
+        settings.put("prefillQrAmount", prefillQrAmount);
         return settings;
     }
 
     static BankConfig getBankConfig(Context context) {
         Map<String, Object> settings = getSettings(context);
+        boolean prefillQrAmount = !settings.containsKey("prefillQrAmount")
+            || Boolean.TRUE.equals(settings.get("prefillQrAmount"));
         return new BankConfig(
             String.valueOf(settings.get("bankName")),
             String.valueOf(settings.get("bankBin")),
@@ -126,7 +155,8 @@ final class PaymentQrShareManager {
             String.valueOf(settings.get("accountNumber")),
             String.valueOf(settings.get("accountName")),
             Boolean.TRUE.equals(settings.get("verified")),
-            Boolean.TRUE.equals(settings.get("useOfflineDynamicVietQr"))
+            Boolean.TRUE.equals(settings.get("useOfflineDynamicVietQr")),
+            prefillQrAmount
         );
     }
 
@@ -147,6 +177,7 @@ final class PaymentQrShareManager {
             accountNumber,
             accountName,
             verified,
+            true,
             true
         );
     }
@@ -161,11 +192,35 @@ final class PaymentQrShareManager {
         boolean verified,
         boolean useOfflineDynamicVietQr
     ) {
+        return saveSettings(
+            context,
+            bankName,
+            bankBin,
+            bankId,
+            accountNumber,
+            accountName,
+            verified,
+            useOfflineDynamicVietQr,
+            true
+        );
+    }
+
+    static boolean saveSettings(
+        Context context,
+        String bankName,
+        String bankBin,
+        String bankId,
+        String accountNumber,
+        String accountName,
+        boolean verified,
+        boolean useOfflineDynamicVietQr,
+        boolean prefillQrAmount
+    ) {
         String cleanBin = bankBin == null ? "" : bankBin.replaceAll("\\D", "");
         String cleanAccount = accountNumber == null ? "" : accountNumber.trim();
         String cleanName = accountName == null ? "" : accountName.trim();
         String effectiveBankId = (bankId == null || bankId.trim().isEmpty()) ? cleanBin : bankId.trim();
-        if (cleanBin.length() != 6 || !cleanAccount.matches("[0-9]{6,19}")
+        if (cleanBin.length() != 6 || !cleanAccount.matches("[A-Za-z0-9]{4,19}")
             || cleanName.isEmpty() || effectiveBankId.isEmpty()) {
             return false;
         }
@@ -178,6 +233,7 @@ final class PaymentQrShareManager {
             .putString("account_name", cleanName)
             .putBoolean("verified", verified)
             .putBoolean(KEY_USE_OFFLINE_DYNAMIC_VIETQR, useOfflineDynamicVietQr)
+            .putBoolean(KEY_PREFILL_QR_AMOUNT, prefillQrAmount)
             .apply();
         return true;
     }
@@ -241,7 +297,46 @@ final class PaymentQrShareManager {
         Context context,
         BankConfig bankConfig,
         long amountVnd,
-        String orderCode
+        String transferMemo
+    ) throws Exception {
+        return renderOfflineVietQrCard(
+            context,
+            bankConfig,
+            amountVnd,
+            transferMemo,
+            bankConfig == null || bankConfig.prefillQrAmount
+        );
+    }
+
+    /**
+     * Renders an offline VietQR card where {@code displayAmountVnd} is always printed on the card
+     * header for customer reference when {@code > 0}, while {@code embedAmountInQr} controls whether
+     * Tag 54 (transaction amount) is encoded into the QR payload itself.
+     */
+    static File renderOfflineVietQrCard(
+        Context context,
+        BankConfig bankConfig,
+        long displayAmountVnd,
+        String transferMemo,
+        boolean embedAmountInQr
+    ) throws Exception {
+        return renderOfflineVietQrCard(
+            context,
+            bankConfig,
+            displayAmountVnd,
+            transferMemo,
+            embedAmountInQr,
+            1
+        );
+    }
+
+    static File renderOfflineVietQrCard(
+        Context context,
+        BankConfig bankConfig,
+        long displayAmountVnd,
+        String transferMemo,
+        boolean embedAmountInQr,
+        int orderCount
     ) throws Exception {
         if (context == null) {
             throw new IllegalArgumentException("Context không hợp lệ.");
@@ -251,13 +346,14 @@ final class PaymentQrShareManager {
         }
 
         File directory = prepareQrCacheDirectory(context);
+        long qrPayloadAmountVnd = (embedAmountInQr && displayAmountVnd > 0L) ? displayAmountVnd : 0L;
         String payload = VietQrEmvGenerator.buildPayload(
             bankConfig.bankBin,
             bankConfig.accountNumber,
-            amountVnd,
-            orderCode
+            qrPayloadAmountVnd,
+            transferMemo
         );
-        String sanitizedMemo = VietQrEmvGenerator.sanitizeMemo(orderCode);
+        String sanitizedMemo = VietQrEmvGenerator.sanitizeMemo(transferMemo);
         boolean[][] matrix = QrCodeMatrixEncoder.encode(payload);
 
         File outputFile = new File(directory, "offline-vietqr-" + UUID.randomUUID() + ".png");
@@ -272,20 +368,23 @@ final class PaymentQrShareManager {
             paint.setColor(Color.rgb(28, 43, 58));
             paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             paint.setTextSize(40f);
-            String title = amountVnd > 0L ? "VietQR Chuyển khoản nhanh" : "Thông tin chuyển khoản";
+            String title = qrPayloadAmountVnd > 0L ? "VietQR Chuyển khoản nhanh" : "Thông tin chuyển khoản";
             drawCenteredText(canvas, paint, title, width / 2f, 76f, width - 96f);
 
             float nextY = 122f;
-            if (amountVnd > 0L) {
+            if (displayAmountVnd > 0L) {
                 paint.setColor(Color.rgb(90, 102, 115));
                 paint.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
                 paint.setTextSize(28f);
-                drawCenteredText(canvas, paint, "Số tiền cần chuyển", width / 2f, nextY, width - 96f);
+                String amountLabel = orderCount >= 2
+                    ? ("Số tiền cần chuyển (" + orderCount + " đơn)")
+                    : "Số tiền cần chuyển";
+                drawCenteredText(canvas, paint, amountLabel, width / 2f, nextY, width - 96f);
 
                 paint.setColor(Color.rgb(21, 101, 192));
                 paint.setTypeface(Typeface.create("sans-serif-bold", Typeface.NORMAL));
                 paint.setTextSize(62f);
-                String formattedAmount = SmsReplyMatcher.formatVndDots(amountVnd) + " đ";
+                String formattedAmount = SmsReplyMatcher.formatVndDots(displayAmountVnd) + " đ";
                 drawCenteredText(canvas, paint, formattedAmount, width / 2f, nextY + 72f, width - 96f);
                 nextY += 126f;
             }
@@ -376,12 +475,14 @@ final class PaymentQrShareManager {
             paint.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
             paint.setTextSize(23f);
             String footerText;
-            if (amountVnd > 0L) {
+            if (qrPayloadAmountVnd > 0L) {
                 footerText = sanitizedMemo.isEmpty()
                     ? "Mã VietQR động (offline) · tự điền sẵn số tiền"
-                    : "Mã VietQR động (offline) · tự điền sẵn số tiền & mã đơn";
+                    : "Mã VietQR động (offline) · tự điền sẵn số tiền & nội dung";
             } else {
-                footerText = "Mã VietQR tài khoản (offline) · khách tự nhập số tiền";
+                footerText = sanitizedMemo.isEmpty()
+                    ? "Mã VietQR tài khoản (offline) · khách tự nhập số tiền"
+                    : "Mã VietQR offline · tự điền nội dung, khách tự nhập số tiền";
             }
             drawCenteredText(canvas, paint, footerText, width / 2f, Math.min(height - 36f, boxBottom + 56f), width - 64f);
 
@@ -440,8 +541,13 @@ final class PaymentQrShareManager {
         String trackingMessage = "Số tiền cần chuyển: " + amount + " VND. ";
         if (qrConfigured) {
             if (config.useOfflineDynamicVietQr && config.canGenerateOfflineVietQr()) {
-                trackingMessage += "Quét mã VietQR động để chuyển tới " + config.bankName
-                    + " · " + config.accountNumber + ".";
+                if (config.prefillQrAmount) {
+                    trackingMessage += "Quét mã VietQR động để chuyển tới " + config.bankName
+                        + " · " + config.accountNumber + ".";
+                } else {
+                    trackingMessage += "Quét mã VietQR offline (tự điền nội dung CK, khách tự nhập số tiền) để chuyển tới "
+                        + config.bankName + " · " + config.accountNumber + ".";
+                }
             } else {
                 trackingMessage += "Quét QR tĩnh để nhận " + config.bankName
                     + " · " + config.accountNumber + ". Khách tự nhập số tiền khi quét.";
@@ -464,17 +570,36 @@ final class PaymentQrShareManager {
         return id;
     }
 
+    private static String resolveRecordTransferMemo(org.json.JSONObject record) {
+        if (record == null) return "";
+        String stored = record.optString("transferMemo", "").trim();
+        if (!stored.isEmpty()) {
+            return stored;
+        }
+        return VietQrEmvGenerator.buildTransferMemo(
+            record.optString("phone", ""),
+            record.optString("orderCode", ""),
+            record.optLong("createdAt", System.currentTimeMillis())
+        );
+    }
+
     static void prepareAccountQrForZalo(Context context, String id, String amount) {
         CountDownLatch preparation = QR_PREPARATIONS.get(id);
         try {
             BankConfig config = getBankConfig(context);
             if (config.isVerifiedForZalo()) {
                 org.json.JSONObject record = PaymentTrackingStore.findRecord(context, id);
-                String orderCode = record == null ? "" : record.optString("orderCode", "");
+                String transferMemo = resolveRecordTransferMemo(record);
                 long amountVnd = SmsReplyMatcher.parseVndAmountString(amount);
 
                 if (config.useOfflineDynamicVietQr && config.canGenerateOfflineVietQr()) {
-                    File offlineCard = renderOfflineVietQrCard(context, config, amountVnd, orderCode);
+                    File offlineCard = renderOfflineVietQrCard(
+                        context,
+                        config,
+                        amountVnd,
+                        transferMemo,
+                        config.prefillQrAmount
+                    );
                     if (!PaymentTrackingStore.setZaloQrImagePath(
                         context,
                         id,
@@ -531,8 +656,14 @@ final class PaymentQrShareManager {
                         transferCardFile.delete();
                         // Automatic offline fallback whenever img.vietqr.io download fails!
                         if (config.canGenerateOfflineVietQr()) {
-                            Log.w(TAG, "Online VietQR failed; falling back to offline dynamic VietQR", onlineError);
-                            File fallbackCard = renderOfflineVietQrCard(context, config, amountVnd, orderCode);
+                            Log.w(TAG, "Online VietQR failed; falling back to offline VietQR", onlineError);
+                            File fallbackCard = renderOfflineVietQrCard(
+                                context,
+                                config,
+                                amountVnd,
+                                transferMemo,
+                                config.prefillQrAmount
+                            );
                             if (!PaymentTrackingStore.setZaloQrImagePath(
                                 context,
                                 id,
@@ -573,14 +704,24 @@ final class PaymentQrShareManager {
         String existingPath = record.optString("qrImagePath", "");
         BankConfig config = getBankConfig(context);
         String orderCode = record.optString("orderCode", "").trim();
+        int orderCount = PaymentTrackingStore.getEffectiveOrderCount(record);
+        String transferMemo = resolveRecordTransferMemo(record);
         long amountVnd = SmsReplyMatcher.parseVndAmountString(record.optString("amount", ""));
 
-        // If offline dynamic VietQR is active and an orderCode was just scanned, regenerate
-        // locally in < 50ms so Tag 62/08 carries the exact orderCode memo!
+        // If offline VietQR is active and an orderCode/multi-POD was just scanned (or card missing),
+        // regenerate locally in < 50ms so Tag 62/08 carries the latest transferMemo
+        // ("4sdt - orderCode - HH-mm-ss"), header reflects orderCount, and Tag 54 follows prefillQrAmount!
         if (config.verified && config.useOfflineDynamicVietQr && config.canGenerateOfflineVietQr()
-            && (!orderCode.isEmpty() || existingPath.isEmpty())) {
+            && (!orderCode.isEmpty() || orderCount > 1 || existingPath.isEmpty())) {
             try {
-                File dynamicCard = renderOfflineVietQrCard(context, config, amountVnd, orderCode);
+                File dynamicCard = renderOfflineVietQrCard(
+                    context,
+                    config,
+                    amountVnd,
+                    transferMemo,
+                    config.prefillQrAmount,
+                    orderCount
+                );
                 if (PaymentTrackingStore.setZaloQrImagePath(context, id, dynamicCard.getAbsolutePath())) {
                     if (!existingPath.isEmpty() && !existingPath.equals(dynamicCard.getAbsolutePath())) {
                         new File(existingPath).delete();
@@ -591,7 +732,40 @@ final class PaymentQrShareManager {
                     dynamicCard.delete();
                 }
             } catch (Exception error) {
-                Log.w(TAG, "Could not refresh offline dynamic VietQR with orderCode", error);
+                Log.w(TAG, "Could not refresh offline VietQR with updated transferMemo", error);
+            }
+        } else if (config.isOnlineConfigured() && orderCount > 1) {
+            try {
+                File directory = prepareQrCacheDirectory(context);
+                String qrUrl = createAccountOnlyQrUrl(
+                    config.bankId,
+                    config.accountNumber,
+                    config.accountName
+                );
+                File sourceQrFile = new File(directory, "account-" + sha256(qrUrl) + ".png");
+                if (sourceQrFile.isFile() && sourceQrFile.length() > 0) {
+                    File refreshedCard = new File(directory, "zalo-transfer-" + UUID.randomUUID() + ".png");
+                    createTransferCard(
+                        sourceQrFile,
+                        refreshedCard,
+                        config.bankName,
+                        config.accountNumber,
+                        config.accountName,
+                        record.optString("amount", ""),
+                        orderCount
+                    );
+                    if (PaymentTrackingStore.setZaloQrImagePath(context, id, refreshedCard.getAbsolutePath())) {
+                        if (!existingPath.isEmpty() && !existingPath.equals(refreshedCard.getAbsolutePath())) {
+                            new File(existingPath).delete();
+                        }
+                        PaymentTrackingEventBus.notifyRecordsChanged();
+                        return refreshedCard.getAbsolutePath();
+                    } else {
+                        refreshedCard.delete();
+                    }
+                }
+            } catch (Exception error) {
+                Log.w(TAG, "Could not refresh online QR card with multi-order label", error);
             }
         }
         return existingPath;
@@ -648,6 +822,18 @@ final class PaymentQrShareManager {
         String accountName,
         String amount
     ) throws Exception {
+        createTransferCard(qrFile, outputFile, bankName, accountNumber, accountName, amount, 1);
+    }
+
+    private static void createTransferCard(
+        File qrFile,
+        File outputFile,
+        String bankName,
+        String accountNumber,
+        String accountName,
+        String amount,
+        int orderCount
+    ) throws Exception {
         Bitmap qrBitmap = BitmapFactory.decodeFile(qrFile.getAbsolutePath());
         if (qrBitmap == null) throw new IllegalStateException("Không đọc được mã QR ngân hàng.");
 
@@ -667,7 +853,10 @@ final class PaymentQrShareManager {
             paint.setColor(Color.rgb(90, 102, 115));
             paint.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
             paint.setTextSize(30f);
-            drawCenteredText(canvas, paint, "Số tiền cần chuyển", width / 2f, 145f, width - 96f);
+            String amountLabel = orderCount >= 2
+                ? ("Số tiền cần chuyển (" + orderCount + " đơn)")
+                : "Số tiền cần chuyển";
+            drawCenteredText(canvas, paint, amountLabel, width / 2f, 145f, width - 96f);
 
             paint.setColor(Color.rgb(21, 101, 192));
             paint.setTypeface(Typeface.create("sans-serif-bold", Typeface.NORMAL));

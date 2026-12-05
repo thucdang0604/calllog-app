@@ -18,6 +18,7 @@ class _PaymentAccountSettingsScreenState
   static const MethodChannel _channel = MethodChannel('call_log_manager');
   static const int _samplePreviewAmountVnd = 50000;
   static const String _samplePreviewOrderCode = 'DONMAU';
+  static const String _samplePreviewTransferMemo = '5678 - DONMAU - 14-30-05';
 
   final _accountNumberController = TextEditingController();
   final _accountNameController = TextEditingController();
@@ -29,6 +30,7 @@ class _PaymentAccountSettingsScreenState
   bool _saving = false;
   bool _verified = false;
   bool _useOfflineDynamicVietQr = true;
+  bool _prefillQrAmount = true;
   bool _previewLoaded = false;
   bool _loadingOfflinePreview = false;
   Uint8List? _offlinePreviewBytes;
@@ -43,7 +45,8 @@ class _PaymentAccountSettingsScreenState
     final account = _accountNumberController.text.trim();
     return bank != null &&
         bank.bin.replaceAll(RegExp(r'\D'), '').length == 6 &&
-        account.length >= 6;
+        account.length >= 4 &&
+        account.length <= 19;
   }
 
   String get _qrUrl {
@@ -61,7 +64,8 @@ class _PaymentAccountSettingsScreenState
 
   bool get _hasRequiredAccountInputs =>
       _selectedBank != null &&
-      _accountNumberController.text.trim().length >= 6 &&
+      _accountNumberController.text.trim().length >= 4 &&
+      _accountNumberController.text.trim().length <= 19 &&
       _accountNameController.text.trim().isNotEmpty;
 
   @override
@@ -122,7 +126,8 @@ class _PaymentAccountSettingsScreenState
     if (!_useOfflineDynamicVietQr ||
         bank == null ||
         bank.bin.replaceAll(RegExp(r'\D'), '').length != 6 ||
-        accountNumber.length < 6) {
+        accountNumber.length < 4 ||
+        accountNumber.length > 19) {
       return;
     }
 
@@ -142,8 +147,10 @@ class _PaymentAccountSettingsScreenState
           'bankBin': bank.bin,
           'accountNumber': accountNumber,
           'accountName': accountName,
-          'amountVnd': _samplePreviewAmountVnd,
+          'amountVnd': _prefillQrAmount ? _samplePreviewAmountVnd : 0,
+          'prefillQrAmount': _prefillQrAmount,
           'orderCode': _samplePreviewOrderCode,
+          'transferMemo': _samplePreviewTransferMemo,
         },
       );
       if (!mounted || requestId != _offlinePreviewRequestId) return;
@@ -233,6 +240,10 @@ class _PaymentAccountSettingsScreenState
                 saved.containsKey('useOfflineDynamicVietQr')
             ? saved['useOfflineDynamicVietQr'] == true
             : true;
+        final savedPrefillAmount = saved != null &&
+                saved.containsKey('prefillQrAmount')
+            ? saved['prefillQrAmount'] == true
+            : true;
         final fallbackBank = savedBin.isNotEmpty
             ? _BankOption(
                 name: savedBankName.isNotEmpty
@@ -255,6 +266,7 @@ class _PaymentAccountSettingsScreenState
           _accountNameController.text = savedAccountName;
           _verified = savedVerified;
           _useOfflineDynamicVietQr = savedUseOffline;
+          _prefillQrAmount = savedPrefillAmount;
           if (hasLocalData) {
             _loading = false;
           }
@@ -370,12 +382,26 @@ class _PaymentAccountSettingsScreenState
     }
   }
 
+  void _onTogglePrefillQrAmount(bool value) {
+    setState(() {
+      _prefillQrAmount = value;
+      _offlinePreviewBytes = null;
+      _offlinePreviewError = null;
+    });
+    if (_useOfflineDynamicVietQr) {
+      _scheduleOfflinePreview(immediate: true);
+    }
+  }
+
   Future<void> _save() async {
     final bank = _selectedBank;
     final accountNumber = _accountNumberController.text.trim();
     final accountName = _accountNameController.text.trim();
-    if (bank == null || accountNumber.length < 6 || accountName.isEmpty) {
-      _showMessage('Hãy nhập ngân hàng, số tài khoản và tên chủ tài khoản.');
+    if (bank == null ||
+        accountNumber.length < 4 ||
+        accountNumber.length > 19 ||
+        accountName.isEmpty) {
+      _showMessage('Hãy nhập ngân hàng, số tài khoản (4–19 ký tự) và tên chủ tài khoản.');
       return;
     }
     if (!_verified) {
@@ -393,6 +419,7 @@ class _PaymentAccountSettingsScreenState
         'accountName': accountName,
         'verified': true,
         'useOfflineDynamicVietQr': _useOfflineDynamicVietQr,
+        'prefillQrAmount': _prefillQrAmount,
       });
       if (!mounted) return;
       _showMessage('Đã lưu tài khoản nhận tiền cho QR Zalo.');
@@ -602,7 +629,9 @@ class _PaymentAccountSettingsScreenState
                   ),
                 Text(
                   _useOfflineDynamicVietQr
-                      ? 'Tạo mã VietQR động trực tiếp trên máy (chuẩn NAPAS EMVCo) gắn sẵn số tiền & mã đơn khi gửi Zalo — chạy 100% offline trong hầm, thang máy.'
+                      ? (_prefillQrAmount
+                            ? 'Tạo mã VietQR trực tiếp trên máy (chuẩn NAPAS EMVCo) tự điền sẵn số tiền & nội dung CK (4 số cuối SĐT - mã đơn - giờ) — chạy 100% offline.'
+                            : 'Tạo mã VietQR offline kèm sẵn nội dung CK (4 số cuối SĐT - mã đơn - giờ) và in số tiền trên ảnh thẻ; khách tự nhập số tiền khi quét.')
                       : 'QR dùng khi chia sẻ qua Zalo. Mã tĩnh chỉ có ngân hàng và số tài khoản; khách tự nhập số tiền trong ứng dụng ngân hàng.',
                 ),
                 const SizedBox(height: 12),
@@ -614,25 +643,55 @@ class _PaymentAccountSettingsScreenState
                     borderRadius: BorderRadius.circular(10),
                     side: BorderSide(color: Colors.teal.shade200),
                   ),
-                  child: SwitchListTile(
-                    key: const ValueKey('offline_dynamic_vietqr_switch'),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 4,
-                    ),
-                    value: _useOfflineDynamicVietQr,
-                    onChanged: _onToggleOfflineDynamicVietQr,
-                    title: const Text(
-                      'Sinh mã VietQR Động Offline (gắn sẵn tiền + mã đơn)',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SwitchListTile(
+                        key: const ValueKey('offline_dynamic_vietqr_switch'),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 4,
+                        ),
+                        value: _useOfflineDynamicVietQr,
+                        onChanged: _onToggleOfflineDynamicVietQr,
+                        title: const Text(
+                          'Sinh mã VietQR Offline (không cần mạng)',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        subtitle: const Text(
+                          'Tạo mã ngay trên thiết bị (<50ms), tự ghi sẵn nội dung CK (4 số cuối SĐT - mã đơn - giờ) để dễ đối soát.',
+                          style: TextStyle(fontSize: 12),
+                        ),
                       ),
-                    ),
-                    subtitle: const Text(
-                      'Tạo mã ngay trên thiết bị (<50ms), không cần mạng di động khi giao ở hầm xe, chung cư, thang máy.',
-                      style: TextStyle(fontSize: 12),
-                    ),
+                      if (_useOfflineDynamicVietQr) ...[
+                        Divider(height: 1, color: Colors.teal.shade200),
+                        SwitchListTile(
+                          key: const ValueKey('prefill_qr_amount_switch'),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 4,
+                          ),
+                          value: _prefillQrAmount,
+                          onChanged: _onTogglePrefillQrAmount,
+                          title: const Text(
+                            'Tự điền sẵn số tiền vào mã QR',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          subtitle: Text(
+                            _prefillQrAmount
+                                ? 'Khách quét là tự điền sẵn số tiền và nội dung chuyển khoản.'
+                                : 'Vẫn tạo QR offline kèm nội dung CK & in số tiền lên ảnh thẻ; khách tự nhập số tiền khi quét.',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
                 const SizedBox(height: 14),
@@ -654,11 +713,16 @@ class _PaymentAccountSettingsScreenState
                 const SizedBox(height: 12),
                 TextField(
                   controller: _accountNumberController,
-                  keyboardType: TextInputType.number,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  keyboardType: TextInputType.text,
+                  textCapitalization: TextCapitalization.characters,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.allow(RegExp(r'[0-9A-Za-z]')),
+                    LengthLimitingTextInputFormatter(19),
+                  ],
                   onChanged: (_) => _invalidateVerification(),
                   decoration: const InputDecoration(
                     labelText: 'Số tài khoản',
+                    hintText: '4–19 ký tự (hỗ trợ STK số đẹp / alias)',
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -681,7 +745,9 @@ class _PaymentAccountSettingsScreenState
                       children: [
                         Text(
                           _useOfflineDynamicVietQr
-                              ? 'Xem trước VietQR Động Offline'
+                              ? (_prefillQrAmount
+                                    ? 'Xem trước VietQR Động Offline'
+                                    : 'Xem trước VietQR Offline (không điền sẵn tiền)')
                               : 'Xem trước QR tĩnh',
                           style: const TextStyle(fontWeight: FontWeight.w600),
                         ),
@@ -702,7 +768,9 @@ class _PaymentAccountSettingsScreenState
                         const SizedBox(height: 8),
                         Text(
                           _useOfflineDynamicVietQr
-                              ? 'Mẫu động 50.000 đ · DONMAU (100% offline, không cần mạng)'
+                              ? (_prefillQrAmount
+                                    ? 'Mẫu động 50.000 đ · $_samplePreviewTransferMemo (tự điền tiền & nội dung)'
+                                    : 'Mẫu không điền sẵn tiền · Nội dung: $_samplePreviewTransferMemo (khách tự nhập số tiền)')
                               : 'Số tiền: không có sẵn',
                           textAlign: TextAlign.center,
                           style: TextStyle(

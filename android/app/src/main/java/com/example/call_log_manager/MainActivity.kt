@@ -26,6 +26,9 @@ class MainActivity: FlutterActivity() {
     private val updateVerifyExecutor = Executors.newSingleThreadExecutor()
 
     companion object {
+        const val EXTRA_POPUP_SHORTCUT = "popup_shortcut"
+        const val PREFS_POPUP_SHORTCUT = "popup_shortcut_nav"
+        const val KEY_PENDING_POPUP_SHORTCUT = "pending"
         private const val TAG = "MainActivity"
         private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
     }
@@ -140,12 +143,14 @@ class MainActivity: FlutterActivity() {
         // Đăng ký custom plugin
         flutterEngine.plugins.add(CallLogManagerPlugin())
         dispatchTimeMarkRequest(intent)
+        dispatchPopupShortcut(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         dispatchTimeMarkRequest(intent)
+        dispatchPopupShortcut(intent)
         handleSharedBillIntent(intent)
     }
 
@@ -328,6 +333,23 @@ class MainActivity: FlutterActivity() {
             .putBoolean("pending", true)
             .apply()
         eventChannel.invokeMethod("captureTimeMark", null)
+    }
+
+    private fun dispatchPopupShortcut(intent: Intent?) {
+        val shortcut = intent?.getStringExtra(EXTRA_POPUP_SHORTCUT)?.trim().orEmpty()
+        if (shortcut.isEmpty()) return
+        intent?.removeExtra(EXTRA_POPUP_SHORTCUT)
+        getSharedPreferences(PREFS_POPUP_SHORTCUT, MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PENDING_POPUP_SHORTCUT, shortcut)
+            .apply()
+        if (::eventChannel.isInitialized) {
+            try {
+                eventChannel.invokeMethod("popupShortcut", shortcut)
+            } catch (_: Exception) {
+                // Flutter handler not ready yet; SimpleHomeScreen consumes pending shortcut on init/resume.
+            }
+        }
     }
 
     private fun handleSharedBillIntent(intent: Intent?) {

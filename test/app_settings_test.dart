@@ -1,5 +1,7 @@
 import 'package:call_log_manager/models/app_settings.dart';
 import 'package:call_log_manager/services/app_settings_service.dart';
+import 'package:call_log_manager/widgets/app_settings_tab.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -21,6 +23,15 @@ void main() {
       expect(settings.isBarcodeVibrationActive, isTrue);
       expect(settings.isTimeMarkVibrationActive, isTrue);
       expect(settings.isOverlayVibrationActive, isTrue);
+      // Popup customization defaults: 4 existing features ON, 4 optional pins OFF.
+      expect(settings.popupShowCallUpdate, isTrue);
+      expect(settings.popupShowQuickMessage, isTrue);
+      expect(settings.popupShowPaymentQueue, isTrue);
+      expect(settings.popupShowTimeMark, isTrue);
+      expect(settings.popupPinBarcodeScan, isFalse);
+      expect(settings.popupPinBillVerify, isFalse);
+      expect(settings.popupPinShiftSummary, isFalse);
+      expect(settings.popupPinCallRecordings, isFalse);
     });
 
     test('fromMap handles partial/invalid values and clamps volume 0..100', () {
@@ -88,8 +99,17 @@ void main() {
         callRecordingSetupWarningEnabled: false,
         callRecordingSilenceWarningEnabled: false,
         autoCheckUpdateEnabled: false,
+        popupShowCallUpdate: false,
+        popupShowQuickMessage: false,
+        popupShowPaymentQueue: false,
+        popupShowTimeMark: false,
+        popupPinBarcodeScan: true,
+        popupPinBillVerify: true,
+        popupPinShiftSummary: true,
+        popupPinCallRecordings: true,
       );
       expect(AppSettings.fromMap(custom.toMap()), custom);
+      expect(AppSettings.fromMap(custom.toMap()).hashCode, custom.hashCode);
     });
   });
 
@@ -120,6 +140,9 @@ void main() {
         if (call.method == 'previewScanTone') {
           return true;
         }
+        if (call.method == 'getFloatingOpacity') {
+          return <String, dynamic>{'bubbleOpacity': 80, 'panelOpacity': 95};
+        }
         return null;
       });
     });
@@ -137,11 +160,17 @@ void main() {
         loaded.copyWith(
           barcodeSoundVolume: 55,
           barcodePostScanDupDialogEnabled: false,
+          popupShowCallUpdate: false,
+          popupPinBarcodeScan: true,
         ),
       );
       expect(updated.barcodeSoundVolume, 55);
       expect(updated.barcodePostScanDupDialogEnabled, isFalse);
+      expect(updated.popupShowCallUpdate, isFalse);
+      expect(updated.popupPinBarcodeScan, isTrue);
       expect(AppSettingsService.current.barcodeSoundVolume, 55);
+      expect(AppSettingsService.current.popupShowCallUpdate, isFalse);
+      expect(AppSettingsService.current.popupPinBarcodeScan, isTrue);
 
       await AppSettingsService.previewScanTone(
         BarcodeScanToneOutcome.duplicateShared,
@@ -154,6 +183,46 @@ void main() {
       final reset = await AppSettingsService.resetDefaults();
       expect(reset, const AppSettings());
       expect(AppSettingsService.current, const AppSettings());
+    });
+
+    testWidgets('AppSettingsTab renders popup customization switches and saves changes', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await AppSettingsService.load(force: true);
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: AppSettingsTab())),
+      );
+      await tester.pumpAndSettle();
+
+      final callUpdateTile = find.byKey(
+        const ValueKey('switch_popup_show_call_update'),
+      );
+      await tester.scrollUntilVisible(callUpdateTile, 250);
+      await tester.ensureVisible(callUpdateTile);
+      await tester.pumpAndSettle();
+      expect(find.text('Tùy chỉnh nút trên Popup'), findsOneWidget);
+
+      await tester.tap(callUpdateTile);
+      await tester.pumpAndSettle();
+      expect(AppSettingsService.current.popupShowCallUpdate, isFalse);
+
+      final pinBarcodeTile = find.byKey(
+        const ValueKey('switch_popup_pin_barcode_scan'),
+      );
+      await tester.scrollUntilVisible(pinBarcodeTile, 250);
+      await tester.ensureVisible(pinBarcodeTile);
+      await tester.pumpAndSettle();
+      await tester.tap(pinBarcodeTile);
+      await tester.pumpAndSettle();
+      expect(AppSettingsService.current.popupPinBarcodeScan, isTrue);
+      expect(tester.takeException(), isNull);
     });
   });
 }

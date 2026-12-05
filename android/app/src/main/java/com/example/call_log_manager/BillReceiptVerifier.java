@@ -98,16 +98,37 @@ final class BillReceiptVerifier {
         final String bankBin;
         final String accountNumber;
         final String accountName;
+        final List<String> extraAccountNumbers;
 
         DriverBankInfo(String bankName, String bankBin, String accountNumber, String accountName) {
+            this(bankName, bankBin, accountNumber, accountName, null);
+        }
+
+        DriverBankInfo(
+            String bankName,
+            String bankBin,
+            String accountNumber,
+            String accountName,
+            List<String> extraAccountNumbers
+        ) {
             this.bankName = bankName == null ? "" : bankName.trim();
             this.bankBin = bankBin == null ? "" : NON_DIGITS.matcher(bankBin).replaceAll("");
             this.accountNumber = accountNumber == null ? "" : NON_DIGITS.matcher(accountNumber).replaceAll("");
             this.accountName = accountName == null ? "" : accountName.trim();
+            LinkedHashSet<String> extras = new LinkedHashSet<>();
+            if (extraAccountNumbers != null) {
+                for (String acct : extraAccountNumbers) {
+                    String digits = acct == null ? "" : NON_DIGITS.matcher(acct).replaceAll("");
+                    if (digits.length() >= 4 && !digits.equals(this.accountNumber)) {
+                        extras.add(digits);
+                    }
+                }
+            }
+            this.extraAccountNumbers = Collections.unmodifiableList(new ArrayList<>(extras));
         }
 
         boolean isConfigured() {
-            return !accountNumber.isEmpty() || !accountName.isEmpty();
+            return !accountNumber.isEmpty() || !extraAccountNumbers.isEmpty() || !accountName.isEmpty();
         }
     }
 
@@ -120,6 +141,8 @@ final class BillReceiptVerifier {
         final String channel;
         final long sentAt;
         final long createdAt;
+        final List<String> allOrderCodes;
+        final List<String> allTransferMemos;
 
         PendingOrderCandidate(
             String id,
@@ -131,6 +154,21 @@ final class BillReceiptVerifier {
             long sentAt,
             long createdAt
         ) {
+            this(id, orderCode, phone, amountVnd, amountDisplay, channel, sentAt, createdAt, null, null);
+        }
+
+        PendingOrderCandidate(
+            String id,
+            String orderCode,
+            String phone,
+            long amountVnd,
+            String amountDisplay,
+            String channel,
+            long sentAt,
+            long createdAt,
+            List<String> extraOrderCodes,
+            List<String> transferMemos
+        ) {
             this.id = id == null ? "" : id.trim();
             this.orderCode = orderCode == null ? "" : orderCode.trim();
             this.phone = phone == null ? "" : phone.trim();
@@ -139,6 +177,26 @@ final class BillReceiptVerifier {
             this.channel = channel == null ? "sms" : channel.trim();
             this.sentAt = Math.max(0L, sentAt);
             this.createdAt = Math.max(0L, createdAt);
+            LinkedHashSet<String> codes = new LinkedHashSet<>();
+            if (!this.orderCode.isEmpty()) codes.add(this.orderCode);
+            if (extraOrderCodes != null) {
+                for (String c : extraOrderCodes) {
+                    if (c != null && !c.trim().isEmpty()) {
+                        codes.add(c.trim());
+                    }
+                }
+            }
+            this.allOrderCodes = Collections.unmodifiableList(new ArrayList<>(codes));
+
+            LinkedHashSet<String> memos = new LinkedHashSet<>();
+            if (transferMemos != null) {
+                for (String m : transferMemos) {
+                    if (m != null && !m.trim().isEmpty()) {
+                        memos.add(m.trim());
+                    }
+                }
+            }
+            this.allTransferMemos = Collections.unmodifiableList(new ArrayList<>(memos));
         }
 
         long effectiveTime() {
@@ -308,10 +366,10 @@ final class BillReceiptVerifier {
                 matchingIds.add(match.id);
             }
 
-            // Priority 1: Exact orderCode + exact amount match
+            // Priority 1: Exact orderCode (across all multi-POD codes) or transferMemo + exact amount match
             List<PendingOrderCandidate> codeAndAmountMatches = new ArrayList<>();
             for (PendingOrderCandidate match : amountMatches) {
-                if (containsExactOrderCode(safeOcr, match.orderCode)) {
+                if (matchesCandidateCodeOrMemo(safeOcr, match)) {
                     codeAndAmountMatches.add(match);
                 }
             }
@@ -336,10 +394,10 @@ final class BillReceiptVerifier {
                 primaryDetectedAmount = selectedMatch.amountVnd;
             }
         } else {
-            // Even when amount didn't match, check if an exact orderCode appears so driver can catch short-payment!
+            // Even when amount didn't match, check if an exact orderCode or transferMemo appears so driver can catch short-payment!
             List<PendingOrderCandidate> codeOnlyMatches = new ArrayList<>();
             for (PendingOrderCandidate candidate : validPending) {
-                if (containsExactOrderCode(safeOcr, candidate.orderCode)) {
+                if (matchesCandidateCodeOrMemo(safeOcr, candidate)) {
                     codeOnlyMatches.add(candidate);
                 }
             }
@@ -479,6 +537,14 @@ final class BillReceiptVerifier {
         }
 
         String accountMatchLabel = findMatchingAccountLabel(ocrText, driverAccount.accountNumber);
+        if (accountMatchLabel == null && !driverAccount.extraAccountNumbers.isEmpty()) {
+            for (String extraAcct : driverAccount.extraAccountNumbers) {
+                accountMatchLabel = findMatchingAccountLabel(ocrText, extraAcct);
+                if (accountMatchLabel != null) {
+                    break;
+                }
+            }
+        }
         boolean nameMatched = matchesAccountName(ocrText, driverAccount.accountName);
 
         if (accountMatchLabel != null && nameMatched) {
@@ -616,6 +682,16 @@ final class BillReceiptVerifier {
             }
         }
         return significantCount >= 2 || (significantCount == 1 && tokens.size() >= 2);
+    }
+
+    private static boolean matchesCandidateCodeOrMemo(String ocrText, PendingOrderCandidate candidate) {
+        if (ocrText == null || candidate == null) return false;
+        for (String code : candidate.allOrderCodes) {
+            if (containsExactOrderCode(ocrText, code)) {
+                return true;
+            }
+        }
+        return BankNotificationMatcher.containsAnyTransferMemo(ocrText, candidate.allTransferMemos);
     }
 
     private static boolean containsExactOrderCode(String ocrText, String orderCode) {

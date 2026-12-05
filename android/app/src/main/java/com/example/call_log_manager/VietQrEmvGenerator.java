@@ -2,7 +2,10 @@ package com.example.call_log_manager;
 
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.Locale;
+import java.util.TimeZone;
 import java.util.regex.Pattern;
 
 /**
@@ -93,6 +96,89 @@ final class VietQrEmvGenerator {
     static String sanitizeAccountNumber(String accountNumber) {
         if (accountNumber == null) return "";
         return ACCOUNT_SEPARATORS.matcher(accountNumber.trim()).replaceAll("");
+    }
+
+    /**
+     * Builds a standardized, unique VietQR transfer memo for distinguishing orders even when
+     * multiple pending transfers share the exact same amount:
+     * <ul>
+     *   <li>With order code: {@code "{4 last phone digits} - {orderCode} - {HH-mm-ss}"}</li>
+     *   <li>Without order code: {@code "{4 last phone digits} - {HH-mm-ss}"}</li>
+     * </ul>
+     * Preserves both the leading phone digits and trailing {@code HH-mm-ss} timestamp if a long
+     * order code must be trimmed to stay within VietQR's {@value #MAX_MEMO_LENGTH}-character limit.
+     */
+    static String buildTransferMemo(String phone, String orderCode, long timestampMs) {
+        return buildTransferMemo(phone, orderCode, timestampMs, TimeZone.getDefault());
+    }
+
+    static String buildTransferMemo(
+        String phone,
+        String orderCode,
+        long timestampMs,
+        TimeZone timeZone
+    ) {
+        String phoneDigits = phone == null ? "" : NON_DIGITS.matcher(phone).replaceAll("");
+        String last4 = phoneDigits.length() > 4
+            ? phoneDigits.substring(phoneDigits.length() - 4)
+            : phoneDigits;
+
+        String cleanCode = sanitizeMemo(orderCode);
+        cleanCode = trimEdgeSeparators(cleanCode);
+
+        long effectiveTs = timestampMs > 0L ? timestampMs : System.currentTimeMillis();
+        SimpleDateFormat timeFormat = new SimpleDateFormat("HH-mm-ss", Locale.ROOT);
+        timeFormat.setTimeZone(timeZone != null ? timeZone : TimeZone.getDefault());
+        String timeStr = timeFormat.format(new Date(effectiveTs));
+
+        String rawMemo;
+        if (!last4.isEmpty() && !cleanCode.isEmpty()) {
+            String prefix = last4 + " - ";
+            String suffix = " - " + timeStr;
+            int maxCodeLen = MAX_MEMO_LENGTH - prefix.length() - suffix.length();
+            String fittedCode = cleanCode;
+            if (maxCodeLen > 0 && fittedCode.length() > maxCodeLen) {
+                // Keep the trailing unique characters of long carrier tracking codes.
+                fittedCode = trimEdgeSeparators(
+                    fittedCode.substring(fittedCode.length() - maxCodeLen)
+                );
+            }
+            rawMemo = fittedCode.isEmpty()
+                ? (last4 + " - " + timeStr)
+                : (prefix + fittedCode + suffix);
+        } else if (!last4.isEmpty()) {
+            rawMemo = last4 + " - " + timeStr;
+        } else if (!cleanCode.isEmpty()) {
+            String suffix = " - " + timeStr;
+            int maxCodeLen = MAX_MEMO_LENGTH - suffix.length();
+            String fittedCode = cleanCode;
+            if (maxCodeLen > 0 && fittedCode.length() > maxCodeLen) {
+                fittedCode = trimEdgeSeparators(
+                    fittedCode.substring(fittedCode.length() - maxCodeLen)
+                );
+            }
+            rawMemo = fittedCode.isEmpty() ? timeStr : (fittedCode + suffix);
+        } else {
+            rawMemo = timeStr;
+        }
+        return sanitizeMemo(rawMemo);
+    }
+
+    private static String trimEdgeSeparators(String input) {
+        if (input == null) return "";
+        String s = input.trim();
+        while (!s.isEmpty() && (s.charAt(0) == '-' || s.charAt(0) == '_' || s.charAt(0) == '/')) {
+            s = s.substring(1).trim();
+        }
+        while (!s.isEmpty()) {
+            char last = s.charAt(s.length() - 1);
+            if (last == '-' || last == '_' || last == '/') {
+                s = s.substring(0, s.length() - 1).trim();
+            } else {
+                break;
+            }
+        }
+        return s;
     }
 
     /**

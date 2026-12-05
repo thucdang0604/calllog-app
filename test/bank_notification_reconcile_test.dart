@@ -428,6 +428,144 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'displays memo_and_amount, memo_amount_diff (overpaid & underpaid), and transferMemo tile in detail screen',
+      (tester) async {
+        tester.view.physicalSize = const Size(420, 880);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final records = <Map<String, dynamic>>[
+          {
+            'id': 'memo_exact_1',
+            'channel': 'zalo',
+            'phone': '0901235678',
+            'amount': '155.000',
+            'sentAt': 1700000700000,
+            'status': 'pending',
+            'deliveryStatus': 'draft_ready',
+            'orderCode': 'GYA829145',
+            'transferMemo': '5678 - GYA829145 - 16-58-31',
+            'imagePath': '',
+            'bankMatchSuggested': true,
+            'bankMatchSender': 'Techcombank',
+            'bankMatchAmount': '155.000',
+            'bankMatchSnippet': 'TK ****2011 +155,000 VND · 5678 - GYA829145 - 16-58-31',
+            'bankMatchAt': 1700000710000,
+            'bankMatchAmbiguous': false,
+            'bankMatchSource': 'notification',
+            'bankMatchReason': 'memo_and_amount',
+            'bankMatchAccountMatched': true,
+            'bankMatchAmountDiff': 0,
+          },
+          {
+            'id': 'memo_overpaid_2',
+            'channel': 'zalo',
+            'phone': '0908881111',
+            'amount': '155.000',
+            'sentAt': 1700000600000,
+            'status': 'pending',
+            'deliveryStatus': 'draft_ready',
+            'orderCode': 'SPX990011',
+            'transferMemo': '1111 - SPX990011 - 16-59-02',
+            'imagePath': '',
+            'bankMatchSuggested': true,
+            'bankMatchSender': 'Vietcombank',
+            'bankMatchAmount': '160.000',
+            'bankMatchSnippet': 'TK 0011****2011 +160,000 VND · ND: 1111 SPX990011 16 59 02',
+            'bankMatchAt': 1700000610000,
+            'bankMatchAmbiguous': false,
+            'bankMatchSource': 'notification',
+            'bankMatchReason': 'memo_amount_diff',
+            'bankMatchAccountMatched': true,
+            'bankMatchAmountDiff': 5000,
+          },
+          {
+            'id': 'memo_underpaid_3',
+            'channel': 'zalo',
+            'phone': '0909992222',
+            'amount': '200.000',
+            'sentAt': 1700000500000,
+            'status': 'pending',
+            'deliveryStatus': 'draft_ready',
+            'orderCode': '',
+            'transferMemo': '2222 - 17-05-10',
+            'imagePath': '',
+            'bankMatchSuggested': true,
+            'bankMatchSender': 'MBBank',
+            'bankMatchAmount': '190.000',
+            'bankMatchSnippet': 'TK ****2011 +190,000 VND · ND: 2222 17 05 10',
+            'bankMatchAt': 1700000510000,
+            'bankMatchAmbiguous': false,
+            'bankMatchSource': 'notification',
+            'bankMatchReason': 'memo_amount_diff',
+            'bankMatchAccountMatched': false,
+            'bankMatchAmountDiff': -10000,
+          },
+        ];
+
+        _messenger.setMockMethodCallHandler(_mainChannel, (call) async {
+          if (call.method == 'getPaymentTrackingRecords') return records;
+          return null;
+        });
+
+        await tester.pumpWidget(
+          const MaterialApp(home: PaymentReconciliationScreen()),
+        );
+        await tester.pumpAndSettle();
+
+        // Card 1: exact memo + amount
+        expect(
+          find.text('Thông báo Techcombank: +155.000 đ khớp đơn'),
+          findsOneWidget,
+        );
+        expect(find.text('✓ Nội dung CK'), findsWidgets);
+        expect(find.text('✓ Số tiền'), findsWidgets);
+
+        // Scroll to Card 2: overpaid
+        await tester.drag(
+          find.byType(NestedScrollView),
+          const Offset(0, -340),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.text(
+            'Thông báo Vietcombank: +160.000 đ (chuyển dư +5.000 đ)',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('⚠️ Chuyển dư +5.000 đ'), findsOneWidget);
+
+        // Scroll to Card 3: underpaid
+        await tester.drag(
+          find.byType(NestedScrollView),
+          const Offset(0, -340),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.text(
+            'Thông báo MBBank: +190.000 đ (chuyển thiếu 10.000 đ)',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('⚠️ Chuyển thiếu -10.000 đ'), findsOneWidget);
+
+        // Tap Card 3 to verify transferMemo tile in detail screen
+        await tester.tap(find.text('0909992222'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('payment_detail_transfer_memo_tile')),
+          findsOneWidget,
+        );
+        expect(find.text('Nội dung CK trong QR'), findsOneWidget);
+        expect(find.text('2222 - 17-05-10'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 
   group('BankNotificationSettingsSheet', () {
@@ -885,6 +1023,340 @@ void main() {
           find.byKey(const ValueKey('bank_sms_settings_button')),
           findsOneWidget,
         );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
+
+  group('Phase 3: Unmatched Credits Tray, Failed SMS Retry & Multi-STK', () {
+    testWidgets(
+      'displays unmatched bank credits tray with smart combined-order hint, links multiple orders, and dismisses credit at 360x640',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 740);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final calls = <MethodCall>[];
+        final records = <Map<String, dynamic>>[
+          {
+            'id': 'comb_1',
+            'channel': 'sms',
+            'phone': '0905556666',
+            'amount': '100.000',
+            'sentAt': 1700000100000,
+            'status': 'pending',
+            'smsStatus': 'sent',
+            'orderCode': 'GYA100',
+            'imagePath': '',
+          },
+          {
+            'id': 'comb_2',
+            'channel': 'sms',
+            'phone': '0905556666',
+            'amount': '150.000',
+            'sentAt': 1700000200000,
+            'status': 'pending',
+            'smsStatus': 'sent',
+            'orderCode': 'GYA150',
+            'imagePath': '',
+          },
+        ];
+        final unmatched = <Map<String, dynamic>>[
+          {
+            'id': 'cred_comb',
+            'source': 'notification',
+            'bankName': 'Techcombank',
+            'amountVnd': 250000,
+            'formattedAmount': '250.000',
+            'snippet': 'TK ****2011 +250,000 VND · ND: 0905556666 gop 2 don',
+            'accountMatched': true,
+            'receivedAt': 1700000250000,
+            'status': 'open',
+            'suggestedKind': 'combined_same_phone',
+            'suggestedRecordIds': <String>['comb_1', 'comb_2'],
+            'suggestedLabel':
+                'Gợi ý gộp 2 đơn của 0905556666 (tổng đúng 250.000đ)',
+            'suggestedDiffVnd': 0,
+          },
+          {
+            'id': 'cred_ignore',
+            'source': 'sms',
+            'bankName': 'VCB',
+            'amountVnd': 50000,
+            'formattedAmount': '50.000',
+            'snippet': 'TK ****2011 +50,000 VND · ND: ca phe',
+            'accountMatched': false,
+            'receivedAt': 1700000260000,
+            'status': 'open',
+          },
+        ];
+
+        _messenger.setMockMethodCallHandler(_mainChannel, (call) async {
+          calls.add(call);
+          if (call.method == 'getPaymentTrackingRecords') return records;
+          if (call.method == 'getUnmatchedBankCredits') return unmatched;
+          if (call.method == 'linkUnmatchedBankCredit') {
+            final args = Map<String, dynamic>.from(call.arguments as Map);
+            unmatched.removeWhere((c) => c['id'] == args['creditId']);
+            return true;
+          }
+          if (call.method == 'dismissUnmatchedBankCredit') {
+            final args = Map<String, dynamic>.from(call.arguments as Map);
+            unmatched.removeWhere((c) => c['id'] == args['creditId']);
+            return true;
+          }
+          return null;
+        });
+
+        await tester.pumpWidget(
+          const MaterialApp(home: PaymentReconciliationScreen()),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('unmatched_bank_credits_tray')),
+          findsOneWidget,
+        );
+        expect(find.text('Tiền về chưa khớp (2)'), findsOneWidget);
+        expect(
+          find.text('Gợi ý gộp 2 đơn của 0905556666 (tổng đúng 250.000đ)'),
+          findsOneWidget,
+        );
+
+        // Scroll NestedScrollView so the unmatched tray card clears the pinned search header
+        await tester.drag(
+          find.byType(NestedScrollView),
+          const Offset(0, -180),
+        );
+        await tester.pumpAndSettle();
+        final linkBtn = find.byKey(
+          const ValueKey('unmatched_credit_link_cred_comb'),
+        );
+        await tester.tap(linkBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Đã chọn 2 đơn · Tổng đúng 250.000 đ ✓'),
+          findsOneWidget,
+        );
+        final confirmLinkBtn = find.byKey(
+          const ValueKey('link_credit_confirm_button'),
+        );
+        await tester.ensureVisible(confirmLinkBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(confirmLinkBtn);
+        await tester.pumpAndSettle();
+
+        final linkCalls = calls
+            .where((c) => c.method == 'linkUnmatchedBankCredit')
+            .toList();
+        expect(linkCalls, hasLength(1));
+        final linkArgs = Map<String, dynamic>.from(
+          linkCalls.single.arguments as Map,
+        );
+        expect(linkArgs['creditId'], 'cred_comb');
+        expect(linkArgs['markReceived'], isTrue);
+        expect(
+          Set<String>.from(linkArgs['recordIds'] as List),
+          equals(<String>{'comb_1', 'comb_2'}),
+        );
+
+        // Dismiss the remaining credit
+        final dismissBtn = find.byKey(
+          const ValueKey('unmatched_credit_dismiss_cred_ignore'),
+        );
+        await tester.tap(dismissBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          calls.where((c) => c.method == 'dismissUnmatchedBankCredit'),
+          hasLength(1),
+        );
+        expect(
+          find.byKey(const ValueKey('unmatched_bank_credits_tray')),
+          findsNothing,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'displays failed SMS retry banner with preserved POD count, invokes retryFailedSmsSession, and renders diff-reason banners',
+      (tester) async {
+        tester.view.physicalSize = const Size(420, 840);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final calls = <MethodCall>[];
+        final records = <Map<String, dynamic>>[
+          {
+            'id': 'failed_sms_1',
+            'channel': 'sms',
+            'phone': '0911000222',
+            'amount': '180.000',
+            'sentAt': 0,
+            'createdAt': 1700000300000,
+            'status': 'pending',
+            'smsStatus': 'failed',
+            'orderCode': 'SPX777888',
+            'imagePath': '/tmp/pod1.jpg',
+            'podItems': <Map<String, dynamic>>[
+              {
+                'orderCode': 'SPX777888',
+                'imagePath': '/tmp/pod1.jpg',
+                'capturedAt': 1700000300000,
+              },
+              {
+                'orderCode': 'SPX777889',
+                'imagePath': '/tmp/pod2.jpg',
+                'capturedAt': 1700000301000,
+              },
+            ],
+          },
+          {
+            'id': 'diff_code_1',
+            'channel': 'sms',
+            'phone': '0901112222',
+            'amount': '155.000',
+            'sentAt': 1700000200000,
+            'status': 'pending',
+            'smsStatus': 'sent',
+            'orderCode': 'SPX111222',
+            'imagePath': '',
+            'bankMatchSuggested': true,
+            'bankMatchSender': 'Techcombank',
+            'bankMatchAmount': '160.000',
+            'bankMatchSnippet': 'TK ****2011 +160,000 VND · ND: SPX111222',
+            'bankMatchAt': 1700000210000,
+            'bankMatchSource': 'notification',
+            'bankMatchReason': 'order_code_amount_diff',
+            'bankMatchAccountMatched': true,
+            'bankMatchAmountDiff': 5000,
+          },
+        ];
+
+        _messenger.setMockMethodCallHandler(_mainChannel, (call) async {
+          calls.add(call);
+          if (call.method == 'getPaymentTrackingRecords') return records;
+          if (call.method == 'getUnmatchedBankCredits') {
+            return <Map<String, dynamic>>[];
+          }
+          if (call.method == 'retryFailedSmsSession') {
+            records[0] = {...records[0], 'smsStatus': 'sending'};
+            return true;
+          }
+          return null;
+        });
+
+        await tester.pumpWidget(
+          const MaterialApp(home: PaymentReconciliationScreen()),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('failed_sms_banner')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('2 POD'), findsOneWidget);
+        expect(
+          find.text(
+            'Thông báo Techcombank: +160.000 đ (chuyển dư +5.000 đ)',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('✓ Mã đơn / Nội dung'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey('retry_failed_sms_failed_sms_1')),
+        );
+        await tester.pumpAndSettle();
+
+        final retryCalls = calls
+            .where((c) => c.method == 'retryFailedSmsSession')
+            .toList();
+        expect(retryCalls, hasLength(1));
+        expect(retryCalls.single.arguments, {'id': 'failed_sms_1'});
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'BankNotificationSettingsSheet supports adding & masking extra receiving STKs at 360x640 + 280dp keyboard',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 640);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final calls = <MethodCall>[];
+        _messenger.setMockMethodCallHandler(_mainChannel, (call) async {
+          calls.add(call);
+          if (call.method == 'getBankNotifMatchConfig') {
+            return <String, dynamic>{
+              'enabled': true,
+              'listenerGranted': true,
+              'packages': <String>['vn.com.techcombank.bb.app'],
+              'configuredAccountNumber': '19034567892011',
+              'extraAccounts': <String>[],
+              'presets': <Map<String, dynamic>>[
+                {
+                  'packageName': 'vn.com.techcombank.bb.app',
+                  'name': 'Techcombank',
+                  'installed': true,
+                },
+              ],
+            };
+          }
+          if (call.method == 'saveBankNotifMatchConfig') return true;
+          return null;
+        });
+
+        await tester.pumpWidget(
+          _withKeyboardInsets(
+            const Scaffold(body: BankNotificationSettingsSheet()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final input = find.byKey(const ValueKey('bank_notif_extra_stk_input'));
+        await tester.ensureVisible(input);
+        await tester.pumpAndSettle();
+        await tester.enterText(input, '88889999');
+        await tester.pumpAndSettle();
+        final addBtn = find.byKey(
+          const ValueKey('bank_notif_add_extra_stk_button'),
+        );
+        await tester.ensureVisible(addBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(addBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('bank_notif_extra_stk_chip_88889999')),
+          findsOneWidget,
+        );
+        // Full extra STK is masked for privacy on chip
+        expect(find.text('STK đuôi ****9999'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('bank_notif_save_button')));
+        await tester.pumpAndSettle();
+
+        final saveCalls = calls
+            .where((c) => c.method == 'saveBankNotifMatchConfig')
+            .toList();
+        expect(saveCalls, hasLength(1));
+        final saved = Map<String, dynamic>.from(
+          saveCalls.single.arguments as Map,
+        );
+        expect(saved['extraAccounts'], <String>['88889999']);
         expect(tester.takeException(), isNull);
       },
     );
