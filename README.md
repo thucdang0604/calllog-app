@@ -2,7 +2,7 @@
 
 Ứng dụng Android hỗ trợ nhân viên giao hàng thao tác nhanh một tay, quản lý lịch sử liên hệ, tạo mã VietQR động offline, chụp & quản lý ảnh bằng chứng giao hàng (POD) nhiều kiện, đối soát chuyển khoản tự động cục bộ và tổng kết ca cuối ngày.
 
-- **Phiên bản hiện tại:** `v1.0.32` (Android 7.0 / API 24 trở lên)
+- **Phiên bản hiện tại:** `v1.0.33` (Android 7.0 / API 24 trở lên)
 - **Tải bản cài đặt mới nhất:** [GitHub Releases (`calllog.apk`)](https://github.com/thucdang0604/calllog-app/releases/latest)
 - **Thành phần kho mã nguồn:**
   - `lib/` & `android/`: Ứng dụng Android (Flutter UI + lõi xử lý native Java/Kotlin).
@@ -72,6 +72,11 @@ Ngoài bộ tính năng giao hàng và đối soát chính, ứng dụng có tí
 ---
 
 ## 2. Lịch sử các lần nâng cấp (Changelog)
+
+### `v1.0.33` (2026-12-07) — Vá lỗi R8 khiến Quét mã vạch/QR & OCR Bill không hoạt động trên bản release
+- **Sửa lỗi:**
+  - Khắc phục triệt để lỗi R8 Full Mode (AGP 9.3.1) xóa hàm khởi tạo `<init>()` của các lớp `ComponentRegistrar` thuộc ML Kit (`BarcodeRegistrar`, `TextRegistrar`, `VisionCommonRegistrar`, `CommonComponentRegistrar`) khiến camera quét mã vạch/QR, quét mã đơn khi chụp POD và OCR soi ảnh Bill không đọc được trên bản APK release.
+  - Bổ sung cơ chế cảnh báo trực quan khi bộ giải mã ML Kit lỗi khởi tạo và bảo vệ đóng tài nguyên an toàn trong `BarcodeScanActivity` và `OrderScanCaptureActivity`.
 
 ### `v1.0.32` (2026-12-06) — Đối soát thông minh toàn diện, Multi-POD & Tùy biến Popup
 *(Tổng hợp các đợt nâng cấp `H1.2` → `H3.4`, bắt thông báo ngân hàng và Phần 3 kể từ sau `v1.0.31`)*

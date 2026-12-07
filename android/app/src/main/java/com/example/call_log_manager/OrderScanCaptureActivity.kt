@@ -137,6 +137,7 @@ class OrderScanCaptureActivity : AppCompatActivity() {
         BarcodeScanning.getClient(options)
     }
     private val barcodeScanner: BarcodeScanner by barcodeScannerDelegate
+    private val scannerInitErrorShown = AtomicBoolean(false)
 
     private lateinit var previewFrame: FrameLayout
     private lateinit var previewView: PreviewView
@@ -815,13 +816,29 @@ class OrderScanCaptureActivity : AppCompatActivity() {
             return
         }
 
+        val scanner = try {
+            barcodeScanner
+        } catch (error: Exception) {
+            isAnalyzing.set(false)
+            imageProxy.close()
+            Log.e(TAG, "Không khởi tạo được bộ quét mã ML Kit", error)
+            if (scannerInitErrorShown.compareAndSet(false, true)) {
+                runOnUiThread {
+                    if (!cancelledByUser.get() && !isFinishing && !isDestroyed) {
+                        scanMessageView.text = "⚠️ Không khởi tạo được bộ quét mã — vẫn có thể chụp ảnh thủ công"
+                    }
+                }
+            }
+            return
+        }
+
         var orderCode: String? = null
         try {
             val inputImage = InputImage.fromMediaImage(
                 mediaImage,
                 imageProxy.imageInfo.rotationDegrees
             )
-            barcodeScanner.process(inputImage)
+            scanner.process(inputImage)
                 .addOnSuccessListener { barcodes ->
                     orderCode = barcodes.firstOrNull { !it.rawValue.isNullOrBlank() }?.rawValue
                 }
@@ -1587,7 +1604,11 @@ class OrderScanCaptureActivity : AppCompatActivity() {
         statusHandler.removeCallbacks(refreshSmsStatus)
         cameraProvider?.unbindAll()
         camera = null
-        if (barcodeScannerDelegate.isInitialized()) barcodeScanner.close()
+        if (barcodeScannerDelegate.isInitialized()) {
+            try {
+                barcodeScanner.close()
+            } catch (_: Exception) {}
+        }
         previewBitmap?.recycle()
         previewBitmap = null
         cameraExecutor.shutdown()

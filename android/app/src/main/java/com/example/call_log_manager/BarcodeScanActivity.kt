@@ -122,15 +122,17 @@ class BarcodeScanActivity : AppCompatActivity() {
     private var isSavePhotoEnabled = true
     private var isFinishingSession = false
     private val isAnalyzing = AtomicBoolean(false)
+    private val scannerInitErrorShown = AtomicBoolean(false)
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val photoExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val pendingPhotoTasks = AtomicInteger(0)
     private val photoSequence = AtomicInteger(0)
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private val barcodeScanner: BarcodeScanner by lazy {
+    private val barcodeScannerDelegate = lazy {
         BarcodeScanning.getClient(barcodeScannerOptions)
     }
+    private val barcodeScanner: BarcodeScanner by barcodeScannerDelegate
 
     private val soundPlayer: BarcodeScanSoundPlayer by lazy {
         BarcodeScanSoundPlayer(this)
@@ -347,6 +349,23 @@ class BarcodeScanActivity : AppCompatActivity() {
             return
         }
 
+        val scanner = try {
+            barcodeScanner
+        } catch (e: Exception) {
+            isAnalyzing.set(false)
+            imageProxy.close()
+            Log.e(TAG, "Không khởi tạo được bộ quét mã ML Kit", e)
+            if (scannerInitErrorShown.compareAndSet(false, true)) {
+                mainHandler.post {
+                    if (!isDestroyed && !isFinishing) {
+                        tvLastScanned.setTextColor(0xFFFF8A80.toInt())
+                        tvLastScanned.text = "⚠️ Không khởi tạo được bộ quét mã. Vui lòng cập nhật lại ứng dụng."
+                    }
+                }
+            }
+            return
+        }
+
         try {
             val rotationDegrees = imageProxy.imageInfo.rotationDegrees
             val uprightWidth = if (rotationDegrees == 90 || rotationDegrees == 270) {
@@ -361,7 +380,7 @@ class BarcodeScanActivity : AppCompatActivity() {
             }
             val inputImage = InputImage.fromMediaImage(mediaImage, rotationDegrees)
 
-            barcodeScanner.process(inputImage)
+            scanner.process(inputImage)
                 .addOnSuccessListener { barcodes ->
                     processDetectedBarcodes(
                         barcodes = barcodes,
@@ -883,7 +902,11 @@ class BarcodeScanActivity : AppCompatActivity() {
         soundPlayer.release()
         cameraExecutor.shutdown()
         photoExecutor.shutdown()
-        barcodeScanner.close()
+        if (barcodeScannerDelegate.isInitialized()) {
+            try {
+                barcodeScanner.close()
+            } catch (_: Exception) {}
+        }
         super.onDestroy()
     }
 }
