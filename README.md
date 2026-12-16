@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/thucdang0604/calllog-app/releases/latest">
-    <img src="https://img.shields.io/badge/Phiên%20bản-v1.0.36-10b981?style=for-the-badge" alt="Version v1.0.36" />
+    <img src="https://img.shields.io/badge/Phiên%20bản-v1.0.37-10b981?style=for-the-badge" alt="Version v1.0.37" />
   </a>
   <img src="https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-0284c7?style=for-the-badge" alt="Android 7.0+" />
   <img src="https://img.shields.io/badge/Xử%20lý%20dữ%20liệu-100%25%20Cục%20bộ-0f766e?style=for-the-badge" alt="100% On-device" />
@@ -41,10 +41,10 @@
 
 | Hạng mục | Chi tiết |
 | --- | --- |
-| **Phiên bản mới nhất** | `v1.0.36` (`versionCode: 37`) — tương thích Android 7.0 (API 24) trở lên |
-| **Tải bản cài đặt mới nhất** | [GitHub Releases (`v1.0.36`)](https://github.com/thucdang0604/calllog-app/releases/latest) |
+| **Phiên bản mới nhất** | `v1.0.37` (`versionCode: 38`) — tương thích Android 7.0 (API 24) trở lên |
+| **Tải bản cài đặt mới nhất** | [GitHub Releases (`v1.0.37`)](https://github.com/thucdang0604/calllog-app/releases/latest) |
 | **Phân phối APK nhẹ theo máy** | `calllog-arm64-v8a.apk` (~37 MB, hầu hết máy Android mới) · `calllog-armeabi-v7a.apk` (~29 MB, máy 32-bit) · `calllog.apk` (~97 MB, bản dùng chung) |
-| **Dùng thử & Gói Pro** | Tặng **7 ngày dùng thử Pro** khi cài mới, sau đó tự động chuyển về gói Cơ bản · 4 gói nâng cấp linh hoạt từ `49.000đ/tháng` |
+| **Dùng thử & Gói Pro** | Tặng **7 ngày dùng thử Pro** khi cài mới, sau đó tự động chuyển về gói Cơ bản · 4 gói nâng cấp linh hoạt từ `49.000đ/tháng` · Hỗ trợ đồng bộ lượt tặng thêm 1 chạm |
 | **Cập nhật tự động** | Ứng dụng tự kiểm tra phiên bản mới, tải ngầm APK theo đúng kiến trúc máy và xác thực toàn vẹn `SHA-256` trước khi cài đặt |
 
 ---
@@ -127,8 +127,8 @@
 ### 1.6. Gói Dùng thử Pro 7 ngày, Bảng giá Pro & Các tiện ích bổ trợ
 
 - **Tặng 7 ngày Dùng thử Pro khi cài mới:** trải nghiệm các tính năng nâng cao ngay khi mới tải ứng dụng (Đối soát tự động 3 lớp Ngân hàng/SMS, Soi ảnh Bill OCR, Multi-POD & Xuất hàng loạt, Tổng kết ca 7 ngày/Tháng & CSV, Ghim ghi âm vượt 30 ngày, Đa tuyến SMS, Hồ sơ Đa hãng chạy ghép, Lưu không giới hạn vị trí GPS). Sau 7 ngày, ứng dụng tự động chuyển sang **gói Cơ bản** và vẫn giữ nguyên toàn bộ dữ liệu.
-- **Hiển thị nhãn `PRO` trực tiếp tại từng vị trí sử dụng:** các tính năng cần gói Pro được gắn nhãn rõ ngay tại nút thao tác; khi chạm vào sẽ mở bảng nâng cấp nêu bật đúng tính năng bạn cần mở khóa.
-- **Bảng giá nâng cấp Pro minh bạch (kích hoạt tự động qua VietQR theo mã thiết bị):**
+- **Hiển thị nhãn `PRO` trực tiếp tại từng vị trí sử dụng:** các tính năng cần gói Pro được gắn nhãn rõ ngay tại nút thao tác; khi chạm vào sẽ mở bảng nâng cấp nêu bật đúng tính năng bạn cần mở khóa kèm nút **Đồng bộ** 1 chạm.
+- **Bảng giá nâng cấp Pro minh bạch (đơn VietQR hiệu lực 15 phút, kích hoạt tự động theo mã thiết bị):**
 
 | Gói Pro | Thời hạn | Mức giá | Ưu đãi |
 | --- | --- | --- | --- |
@@ -138,12 +138,17 @@
 | **1 năm** | 365 ngày | **399.000đ** | Tiết kiệm nhất ~32% |
 
 - **Các tiện ích bổ trợ tùy chọn (tóm lược):** ngoài bộ tính năng giao hàng & đối soát chính, ứng dụng tích hợp một số công cụ bổ trợ (mặc định tắt hoặc chỉ chạy khi người dùng chủ động kích hoạt):
-  - *Quản lý nhật ký liên hệ & tin nhắn cục bộ (chỉ mở khi nâng cấp gói Pro trả phí):* áp dụng hạn mức kiểm soát an toàn 3 lượt/ngày (tích lũy tối đa 30 lượt), hỗ trợ lưu, sắp xếp hoặc cập nhật bản ghi cuộc gọi/tin nhắn trên thiết bị phục vụ đối chiếu cá nhân.
+  - *Quản lý nhật ký liên hệ & tin nhắn cục bộ (chỉ mở khi nâng cấp gói Pro trả phí):* áp dụng hạn mức kiểm soát an toàn 3 lượt/ngày (tích lũy tối đa 30 lượt), hỗ trợ nhận thêm lượt thưởng do quản trị viên cấp (vượt trần 30) và tự động đồng bộ qua token đã ký số.
   - *Công cụ kiểm thử vị trí (Developer Options):* tiện ích vị trí giả lập cơ bản dùng cho mục đích thử nghiệm bản đồ/tọa độ khi thiết bị tự bật chế độ nhà phát triển (gói Cơ bản lưu tối đa 2 điểm, gói Pro lưu không giới hạn).
 
 ---
 
 ## 2. Lịch sử các lần nâng cấp (Changelog)
+
+### `v1.0.37` (2026-12-16) — Đồng bộ lượt SMS tặng thêm từ quản trị viên, Nút Đồng bộ 1 chạm & Neo dùng thử máy chủ
+- **Nhận lượt SMS tặng thêm (`+SMS`) từ hệ thống quản trị:** đọc và cộng dồn tự động trường `smsBonusTotal` đã ký RSA-SHA256 từ máy chủ; cho phép số dư vượt trần tích lũy 30 lượt/ngày, chống cộng trùng khi đồng bộ lại và không bị cắt về 30 khi qua ngày mới.
+- **Nút Đồng bộ 1 chạm trong mục Bản quyền:** bấm **Đồng bộ** ngay trên thẻ trạng thái Pro / Dùng thử / Cơ bản để nhận tức thì lượt tặng thêm hoặc gói Pro vừa được kích hoạt; hiển thị thông báo ngay khi nhận thêm lượt mới.
+- **Đồng bộ dùng thử 7 ngày & số liệu thiết bị:** neo mốc dùng thử Pro 7 ngày theo thời điểm ghi nhận từ máy chủ, cập nhật ghi chú hiệu lực đơn thanh toán 15 phút và đồng bộ số liệu lượt SMS chính xác.
 
 ### `v1.0.36` (2026-12-16) — Dùng thử Pro 7 ngày, 4 gói nâng cấp mới & Hiển thị quyền lợi Pro theo ngữ cảnh
 - **Dùng thử Pro 7 ngày khi cài mới:** mở sẵn các tính năng Pro (ngoại trừ công cụ tin nhắn cục bộ nâng cao chỉ mở ở gói Pro trả phí) trong 7 ngày đầu với cơ chế chống tua lùi đồng hồ và kiểm tra toàn vẹn dữ liệu; hết hạn tự chuyển mượt về gói Cơ bản.
