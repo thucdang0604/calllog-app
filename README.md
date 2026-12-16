@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/thucdang0604/calllog-app/releases/latest">
-    <img src="https://img.shields.io/badge/Phiên%20bản-v1.0.35-10b981?style=for-the-badge" alt="Version v1.0.35" />
+    <img src="https://img.shields.io/badge/Phiên%20bản-v1.0.36-10b981?style=for-the-badge" alt="Version v1.0.36" />
   </a>
   <img src="https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-0284c7?style=for-the-badge" alt="Android 7.0+" />
   <img src="https://img.shields.io/badge/Xử%20lý%20dữ%20liệu-100%25%20Cục%20bộ-0f766e?style=for-the-badge" alt="100% On-device" />
@@ -30,7 +30,7 @@
   - [1.3. Quét mã vạch / QR (ROI), TimeMark & Hồ sơ Đa hãng](#13-quét-mã-vạch--qr-roi-timemark--hồ-sơ-đa-hãng)
   - [1.4. Tổng kết ca nộp trạm & Kho ghi âm đồng bộ hệ thống](#14-tổng-kết-ca-nộp-trạm--kho-ghi-âm-đồng-bộ-hệ-thống)
   - [1.5. Cài đặt tập trung, Sao lưu mã hóa AES-256-GCM & Tự động cập nhật](#15-cài-đặt-tập-trung-sao-lưu-mã-hóa-aes-256-gcm--tự-động-cập-nhật)
-  - [1.6. Bản quyền & Các tiện ích bổ trợ tùy chọn](#16-bản-quyền--các-tiện-ích-bổ-trợ-tùy-chọn)
+  - [1.6. Gói Dùng thử Pro 7 ngày, Bảng giá Pro & Các tiện ích bổ trợ](#16-gói-dùng-thử-pro-7-ngày-bảng-giá-pro--các-tiện-ích-bổ-trợ)
 - [2. Lịch sử các lần nâng cấp (Changelog)](#2-lịch-sử-các-lần-nâng-cấp-changelog)
 - [3. Quyền riêng tư, Bảo mật & Lưu ý tuân thủ](#3-quyền-riêng-tư-bảo-mật--lưu-ý-tuân-thủ)
 - [4. Hướng dẫn tải & cài đặt trên Android](#4-hướng-dẫn-tải--cài-đặt-trên-android)
@@ -41,9 +41,10 @@
 
 | Hạng mục | Chi tiết |
 | --- | --- |
-| **Phiên bản mới nhất** | `v1.0.35` (`versionCode: 36`) — tương thích Android 7.0 (API 24) trở lên |
-| **Tải bản cài đặt mới nhất** | [GitHub Releases (`v1.0.35`)](https://github.com/thucdang0604/calllog-app/releases/latest) |
-| **Phân phối APK nhẹ theo máy** | `calllog-arm64-v8a.apk` (~37 MB, hầu hết máy Android mới) · `calllog-armeabi-v7a.apk` (~29 MB, máy 32-bit) · `calllog.apk` (bản dùng chung) |
+| **Phiên bản mới nhất** | `v1.0.36` (`versionCode: 37`) — tương thích Android 7.0 (API 24) trở lên |
+| **Tải bản cài đặt mới nhất** | [GitHub Releases (`v1.0.36`)](https://github.com/thucdang0604/calllog-app/releases/latest) |
+| **Phân phối APK nhẹ theo máy** | `calllog-arm64-v8a.apk` (~37 MB, hầu hết máy Android mới) · `calllog-armeabi-v7a.apk` (~29 MB, máy 32-bit) · `calllog.apk` (~97 MB, bản dùng chung) |
+| **Dùng thử & Gói Pro** | Tặng **7 ngày dùng thử Pro** khi cài mới, sau đó tự động chuyển về gói Cơ bản · 4 gói nâng cấp linh hoạt từ `49.000đ/tháng` |
 | **Cập nhật tự động** | Ứng dụng tự kiểm tra phiên bản mới, tải ngầm APK theo đúng kiến trúc máy và xác thực toàn vẹn `SHA-256` trước khi cài đặt |
 
 ---
@@ -54,7 +55,7 @@
 
 ![Giao diện 5 tab, Bong bóng nổi 1 tay và Bộ mẫu SMS theo tuyến](docs/images/feature-home-floating.png)
 
-- **Điều hướng 5 tab gọn gàng:** *Giao hàng · Nhắn tin QR · Đối soát · Tiện ích · Cài đặt* kèm banner hướng dẫn thu gọn và lưới tiện ích mở gọn giúp thao tác nhanh.
+- **Điều hướng 5 tab gọn gàng:** *Giao hàng · Nhắn tin QR · Đối soát · Tiện ích · Cài đặt* kèm banner hướng dẫn thu gọn và lưới tiện ích 3×3 mở gọn giúp thao tác nhanh.
 - **Quản lý cuộc gọi & liên hệ tức thì:** hiển thị các cuộc gọi gần nhất (tùy chọn 1–10 cuộc gọi), gọi lại, nhắn SMS, tạo VietQR hoặc mở Zalo chỉ bằng 1 chạm.
 - **Bong bóng nổi tự hút cạnh (`edge snapping`) & Popup tùy biến:**
   - Thu gọn gọn gàng sát mép màn hình, chỉnh độ trong suốt riêng cho bong bóng và khung popup.
@@ -123,16 +124,31 @@
 
 ---
 
-### 1.6. Bản quyền & Các tiện ích bổ trợ tùy chọn
+### 1.6. Gói Dùng thử Pro 7 ngày, Bảng giá Pro & Các tiện ích bổ trợ
 
-- **Quản lý bản quyền gắn thiết bị:** hỗ trợ tạo đơn QR thanh toán tự động, tự đồng bộ trạng thái gói Pro theo thiết bị, chuyển máy qua Telegram khi đổi điện thoại và mục ủng hộ tác giả (chỉ mở khi người dùng chủ động bấm).
+- **Tặng 7 ngày Dùng thử Pro khi cài mới:** trải nghiệm các tính năng nâng cao ngay khi mới tải ứng dụng (Đối soát tự động 3 lớp Ngân hàng/SMS, Soi ảnh Bill OCR, Multi-POD & Xuất hàng loạt, Tổng kết ca 7 ngày/Tháng & CSV, Ghim ghi âm vượt 30 ngày, Đa tuyến SMS, Hồ sơ Đa hãng chạy ghép, Lưu không giới hạn vị trí GPS). Sau 7 ngày, ứng dụng tự động chuyển sang **gói Cơ bản** và vẫn giữ nguyên toàn bộ dữ liệu.
+- **Hiển thị nhãn `PRO` trực tiếp tại từng vị trí sử dụng:** các tính năng cần gói Pro được gắn nhãn rõ ngay tại nút thao tác; khi chạm vào sẽ mở bảng nâng cấp nêu bật đúng tính năng bạn cần mở khóa.
+- **Bảng giá nâng cấp Pro minh bạch (kích hoạt tự động qua VietQR theo mã thiết bị):**
+
+| Gói Pro | Thời hạn | Mức giá | Ưu đãi |
+| --- | --- | --- | --- |
+| **1 tháng** | 30 ngày | **49.000đ** | Linh hoạt trải nghiệm |
+| **3 tháng** | 90 ngày | **129.000đ** | Tiết kiệm ~12% |
+| **6 tháng** | 180 ngày | **219.000đ** | Phổ biến · Tiết kiệm ~26% |
+| **1 năm** | 365 ngày | **399.000đ** | Tiết kiệm nhất ~32% |
+
 - **Các tiện ích bổ trợ tùy chọn (tóm lược):** ngoài bộ tính năng giao hàng & đối soát chính, ứng dụng tích hợp một số công cụ bổ trợ (mặc định tắt hoặc chỉ chạy khi người dùng chủ động kích hoạt):
-  - *Quản lý nhật ký liên hệ & tin nhắn cục bộ (gói Pro):* hỗ trợ lưu, sắp xếp hoặc cập nhật bản ghi cuộc gọi/tin nhắn trên thiết bị phục vụ đối chiếu cá nhân.
-  - *Công cụ kiểm thử vị trí (Developer Options):* tiện ích vị trí giả lập cơ bản dùng cho mục đích thử nghiệm bản đồ/tọa độ khi thiết bị tự bật chế độ nhà phát triển.
+  - *Quản lý nhật ký liên hệ & tin nhắn cục bộ (chỉ mở khi nâng cấp gói Pro trả phí):* áp dụng hạn mức kiểm soát an toàn 3 lượt/ngày (tích lũy tối đa 30 lượt), hỗ trợ lưu, sắp xếp hoặc cập nhật bản ghi cuộc gọi/tin nhắn trên thiết bị phục vụ đối chiếu cá nhân.
+  - *Công cụ kiểm thử vị trí (Developer Options):* tiện ích vị trí giả lập cơ bản dùng cho mục đích thử nghiệm bản đồ/tọa độ khi thiết bị tự bật chế độ nhà phát triển (gói Cơ bản lưu tối đa 2 điểm, gói Pro lưu không giới hạn).
 
 ---
 
 ## 2. Lịch sử các lần nâng cấp (Changelog)
+
+### `v1.0.36` (2026-12-16) — Dùng thử Pro 7 ngày, 4 gói nâng cấp mới & Hiển thị quyền lợi Pro theo ngữ cảnh
+- **Dùng thử Pro 7 ngày khi cài mới:** mở sẵn các tính năng Pro (ngoại trừ công cụ tin nhắn cục bộ nâng cao chỉ mở ở gói Pro trả phí) trong 7 ngày đầu với cơ chế chống tua lùi đồng hồ và kiểm tra toàn vẹn dữ liệu; hết hạn tự chuyển mượt về gói Cơ bản.
+- **Bảng giá Pro mới (bỏ gói Vĩnh viễn):** cập nhật 4 gói linh hoạt `1 tháng (49k) · 3 tháng (129k) · 6 tháng (219k) · 1 năm (399k)` với giao diện chọn gói 2×2 trực quan và xác nhận tự động qua VietQR.
+- **Hiển thị nhãn `PRO` & mở khóa ngay tại vị trí cần dùng:** gắn nhãn `PRO` trực tiếp tại Đối soát Ngân hàng/SMS tự động, Soi ảnh Bill OCR, Chụp thêm & Xuất hàng loạt POD, Tổng kết ca 7 ngày/Tháng & Xuất CSV, Ghim ghi âm vượt 30 ngày, Đa tuyến SMS, Hồ sơ Đa hãng chạy ghép và lưu trên 2 vị trí GPS.
 
 ### `v1.0.35` (2026-12-16) — Nâng cấp bản quyền Pro, Lưới Tiện ích gọn 1 chạm & APK chia kiến trúc siêu nhẹ
 - **Tối ưu dung lượng tải về:** phát hành gói APK tách kiến trúc `calllog-arm64-v8a.apk` (~37 MB) và `calllog-armeabi-v7a.apk` (~29 MB), giảm hơn 60% dung lượng tải cập nhật so với bản gộp (~100 MB).
